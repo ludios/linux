@@ -2343,15 +2343,18 @@ static int btrfs_insert_replace_extent(struct btrfs_trans_handle *trans,
 /*
  * The respective range must have been previously locked, as well as the inode.
  * The end offset is inclusive (last byte of the range).
- * @extent_info is NULL for fallocate's hole punching and non-NULL when replacing
- * the file range with an extent.
+ * @extent_info is NULL when punching a hole, which happens for fallocate's hole
+ * punching and when cloning or deduplicating a range that ends in an implicit
+ * hole, and non-NULL when replacing the file range with an extent.
  * When not punching a hole, we don't want to end up in a state where we dropped
  * extents without inserting a new one, so we must abort the transaction to avoid
  * a corruption.
+ * @update_times is false when deduplicating, in which case we must not update
+ * the inode's mtime and ctime if we need to use more than one transaction handle.
  */
 int btrfs_replace_file_extents(struct btrfs_inode *inode,
 			       struct btrfs_path *path, const u64 start,
-			       const u64 end,
+			       const u64 end, bool update_times,
 			       struct btrfs_replace_extent_info *extent_info,
 			       struct btrfs_trans_handle **trans_out)
 {
@@ -2493,7 +2496,7 @@ int btrfs_replace_file_extents(struct btrfs_inode *inode,
 		 */
 		inode_inc_iversion(&inode->vfs_inode);
 
-		if (!extent_info || extent_info->update_times)
+		if (update_times)
 			inode_set_mtime_to_ts(&inode->vfs_inode,
 					      inode_set_ctime_current(&inode->vfs_inode));
 
@@ -2727,7 +2730,7 @@ static int btrfs_punch_hole(struct file *file, loff_t offset, loff_t len)
 	}
 
 	ret = btrfs_replace_file_extents(BTRFS_I(inode), path, lockstart,
-					 lockend, NULL, &trans);
+					 lockend, true, NULL, &trans);
 	btrfs_free_path(path);
 	if (ret)
 		goto out;
