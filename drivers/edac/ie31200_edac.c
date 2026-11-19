@@ -169,6 +169,11 @@ struct res_config {
 	u32 reg_mad_dimm_size_mask[IE31200_DIMMS_PER_CHANNEL];
 	u32 reg_mad_dimm_rank_mask[IE31200_DIMMS_PER_CHANNEL];
 	u32 reg_mad_dimm_width_mask[IE31200_DIMMS_PER_CHANNEL];
+	/*
+	 * Mask of the MAD_DIMM bits that are all set if ECC is on in the
+	 * channel, or 0 if it isn't known which bits say so (EDAC_UNKNOWN)
+	 */
+	u32 reg_mad_dimm_ecc_mask;
 };
 
 struct ie31200_priv {
@@ -425,6 +430,7 @@ static void ie31200_get_dimm_config(struct mem_ctl_info *mci, void __iomem *wind
 				    struct res_config *cfg, int mc)
 {
 	struct dimm_data dimm_info;
+	enum edac_type edac_mode;
 	struct dimm_info *dimm;
 	unsigned long nr_pages;
 	u32 addr_decode;
@@ -433,6 +439,13 @@ static void ie31200_get_dimm_config(struct mem_ctl_info *mci, void __iomem *wind
 	for (i = 0; i < IE31200_CHANNELS; i++) {
 		addr_decode = readl(window + cfg->reg_mad_dimm_offset[i]);
 		edac_dbg(0, "addr_decode: 0x%x\n", addr_decode);
+
+		if (!cfg->reg_mad_dimm_ecc_mask)
+			edac_mode = EDAC_UNKNOWN;
+		else if ((addr_decode & cfg->reg_mad_dimm_ecc_mask) == cfg->reg_mad_dimm_ecc_mask)
+			edac_mode = EDAC_SECDED;
+		else
+			edac_mode = EDAC_NONE;
 
 		for (j = 0; j < IE31200_DIMMS_PER_CHANNEL; j++) {
 			populate_dimm_info(&dimm_info, addr_decode, j, cfg);
@@ -453,7 +466,7 @@ static void ie31200_get_dimm_config(struct mem_ctl_info *mci, void __iomem *wind
 				dimm->grain = 8; /* just a guess */
 				dimm->mtype = cfg->mtype;
 				dimm->dtype = dimm_info.dtype;
-				dimm->edac_mode = EDAC_UNKNOWN;
+				dimm->edac_mode = edac_mode;
 			}
 		}
 	}
@@ -682,6 +695,8 @@ static struct res_config snb_cfg = {
 	.reg_mad_dimm_rank_mask[1]	= BIT(18),
 	.reg_mad_dimm_width_mask[0]	= BIT(19),
 	.reg_mad_dimm_width_mask[1]	= BIT(20),
+	/* ECC on in the DDR I/O (bit 24) and in the ECC logic (bit 25) */
+	.reg_mad_dimm_ecc_mask		= GENMASK(25, 24),
 };
 
 static struct res_config skl_cfg = {
