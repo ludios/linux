@@ -327,6 +327,8 @@ static void cifs_issue_read(struct netfs_io_subrequest *subreq)
 	struct cifs_io_subrequest *rdata = container_of(subreq, struct cifs_io_subrequest, subreq);
 	struct cifs_io_request *req = container_of(subreq->rreq, struct cifs_io_request, rreq);
 	struct TCP_Server_Info *server = rdata->server;
+	bool unbuffered = rreq->origin == NETFS_UNBUFFERED_READ ||
+			  rreq->origin == NETFS_DIO_READ;
 	int rc = 0;
 
 	cifs_dbg(FYI, "%s: op=%08x[%x] mapping=%p len=%zu/%zu\n",
@@ -342,15 +344,20 @@ static void cifs_issue_read(struct netfs_io_subrequest *subreq)
 		goto failed;
 
 	if (req->cfile->invalidHandle) {
+		/*
+		 * A read into the pagecache is issued with the folios that it
+		 * fills locked, and one that prepares a synchronous write is
+		 * issued with the inode's wb_lock held.  A flush of the inode
+		 * needs wb_lock, and the lock of every dirty folio.
+		 */
 		do {
-			rc = cifs_reopen_file(req->cfile, true);
+			rc = cifs_reopen_file(req->cfile, unbuffered);
 		} while (rc == -EAGAIN);
 		if (rc)
 			goto failed;
 	}
 
-	if (subreq->rreq->origin != NETFS_UNBUFFERED_READ &&
-	    subreq->rreq->origin != NETFS_DIO_READ)
+	if (!unbuffered)
 		__set_bit(NETFS_SREQ_CLEAR_TAIL, &subreq->flags);
 
 	trace_netfs_sreq(subreq, netfs_sreq_trace_submit);
@@ -1547,10 +1554,11 @@ reopen_success:
 		}
 	}
 	/*
-	 * Else we are writing out data to server already and could deadlock if
-	 * we tried to flush data, and since we do not know if we have data that
-	 * would invalidate the current end of file on the server we can not go
-	 * to the server to get the new inode info.
+	 * Else the caller is writing out data to the server already, or is
+	 * reading into the pagecache with locks held that a flush needs, and
+	 * could deadlock if we tried to flush data.  Since we do not know if
+	 * we have data that would invalidate the current end of file on the
+	 * server we can not go to the server to get the new inode info.
 	 */
 
 	/*
