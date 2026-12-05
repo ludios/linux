@@ -46,11 +46,14 @@ static inline void set_pageblock_isolate(struct page *page)
  *				 reported in this mode.
  * PB_ISOLATE_MODE_CMA_ALLOC   - isolate for CMA allocations
  * PB_ISOLATE_MODE_OTHER       - isolate for other purposes
+ * PB_ISOLATE_MODE_NO_HUGETLB  - as PB_ISOLATE_MODE_OTHER, but hugetlb pages
+ *				 count as unmovable
  */
 enum pb_isolate_mode {
 	PB_ISOLATE_MODE_MEM_OFFLINE,
 	PB_ISOLATE_MODE_CMA_ALLOC,
 	PB_ISOLATE_MODE_OTHER,
+	PB_ISOLATE_MODE_NO_HUGETLB,
 };
 
 void __meminit init_pageblock_migratetype(struct page *page,
