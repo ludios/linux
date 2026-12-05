@@ -952,9 +952,11 @@ isolate_migratepages_block(struct compact_control *cc, unsigned long low_pfn,
 			/*
 			 * skip hugetlbfs if we are not compacting for pages
 			 * bigger than its order. THPs and other compound pages
-			 * are handled below.
+			 * are handled below. A hugetlb folio that alloc_contig
+			 * is to leave alone makes it fail later, when it finds
+			 * that the range isn't free.
 			 */
-			if (!cc->alloc_contig) {
+			if (!cc->alloc_contig || cc->no_hugetlb) {
 
 				if (order <= MAX_PAGE_ORDER) {
 					low_pfn += (1UL << order) - 1;

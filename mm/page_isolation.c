@@ -28,6 +28,15 @@ bool page_is_unmovable(struct zone *zone, struct page *page,
 		return true;
 
 	/*
+	 * A free hugetlb page in an isolated pageblock can't be
+	 * handed out, so a fault that has it reserved may fail
+	 * meanwhile. A caller that isolates much of memory in turn
+	 * leaves hugetlb pages where they are.
+	 */
+	if (mode == PB_ISOLATE_MODE_NO_HUGETLB && PageHuge(page))
+		return true;
+
+	/*
 	 * If the zone is movable and we have ruled out all reserved
 	 * pages then it should be reasonably safe to assume the rest
 	 * is movable.
