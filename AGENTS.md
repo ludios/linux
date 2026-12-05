@@ -111,31 +111,42 @@ When there are multiple good ways to implement something, especially involving s
 
 # This fork
 
-This repository is the user's fork of the Linux kernel, for the 6.18 kernel of the user's machines. Its work is on `prime`: the linux-stable tag `v6.18.66` (as of 2026-12-05) plus the fork's own commits, which `git log --oneline v6.18.66..prime` lists. The remote `stable` is linux-stable, `linus` is Linus's tree, and `ludios` is the fork on GitHub (github.com/ludios/linux). The user pushes `prime`; don't push it yourself.
+This repository is the user's fork of the Linux kernel, for the 6.18 kernel of the user's machines. Its work is on `prime`: a linux-stable release tag (the base: `v6.18.66`, as of 2026-12-05) plus the fork's own commits, which `git log --oneline v6.18.66..prime` lists. In this checkout, the remote `stable` is linux-stable, `linus` is Linus's tree, and `ludios` is the fork on GitHub (github.com/ludios/linux). The local branches `master` and `linus-master` are stale: to see what Linus's tree has, `git fetch linus master` and look at `linus/master`. The user pushes `prime`; don't push it yourself.
 
-The user's machines get their kernel from the user's nixpkgs fork in `~/code/system/nixpkgs`: its `linux_6_18` (in `pkgs/top-level/linux-kernels.nix`) builds one commit of `prime` from GitHub, by `rev` and `hash`, and applies nixpkgs's two NixOS patches (bridge-stp-helper and request-key-helper) on top. A new commit on `prime` therefore changes nothing on the user's machines until it is pushed and nixpkgs names it.
+The user's machines get their kernel from the user's nixpkgs fork in `~/code/system/nixpkgs`: its `linux_6_18` (in `pkgs/top-level/linux-kernels.nix`) builds one commit of `prime` from GitHub, by `rev` and `hash`, and applies nixpkgs's two NixOS patches (bridge-stp-helper and request-key-helper) on top. A new commit on `prime` therefore changes nothing on the user's machines until it is pushed and nixpkgs names it. A commit that changes only this file needn't be named: a new `rev` rebuilds the kernel.
 
-The fork's commits are of two kinds:
+The fork's commits are of three kinds:
 
-- Fixes from Linus's tree that the 6.18.y release lacks: security fixes, and a few for data loss. nixpkgs's prime-security-sweep skill (`~/code/system/nixpkgs/.claude/skills/prime-security-sweep/SKILL.md`) says how to find them and which ones to take. Each such commit keeps upstream's author, date and message, with the line `commit <sha> upstream.` after the subject, as linux-stable writes it. Where the fix needed a backport (stable-queue's version, if it has one), a note such as `[ Backport to 6.18: ... ]` says how it differs from upstream. At the end, a `[ prime: ... ]` note says why prime takes the fix: who can reach the bug, on which of the user's machines, whether it has a `Cc: stable` tag, and how its context was adjusted for 6.18.
-- The user's own patches, which aren't in Linus's tree: bfq as the default IO scheduler, the ECC mode in ie31200_edac, btrfs dedupe without mtime and ctime changes, and the cifs fix that doesn't flush when a pagecache read reopens a file. nixpkgs's `nixosTests.cifs-read-gaps-reopen` covers the hang that the last one fixes: run it after changing that commit or moving `prime` to a newer release.
+- Fixes from Linus's tree that the 6.18.y release lacks: security fixes, and a few for data loss. nixpkgs's prime-security-sweep skill (`~/code/system/nixpkgs/.claude/skills/prime-security-sweep/SKILL.md`) says how to find them and which ones to take. Each such commit keeps upstream's author, date and message, with the line `commit <full sha> upstream.` after the subject, as linux-stable writes it. Through the patch-and-index steps of "Using git safely", keep the author and date with `git commit --author="$(git log -1 --format='%an <%ae>' SHA)" --date="$(git log -1 --format=%aD SHA)"`. Where the fix needed a backport (stable-queue's version, if it has one), a note such as `[ Backport to 6.18: ... ]` says how it differs from upstream. At the end, a `[ prime: ... ]` note says why prime takes the fix (usually who can reach the bug, and whether 6.18.y may never take it because it has no `Cc: stable`) and how its context was adjusted for 6.18.
+- The user's own patches, which aren't in Linus's tree: bfq as the default IO scheduler for single-queue devices, ie31200_edac reporting each DIMM's ECC mode on Sandy Bridge to Haswell, btrfs dedupe keeping mtime and ctime when the range ends in a hole, and cifs not flushing the inode when a pagecache read reopens the file. nixpkgs's `nixosTests.cifs-read-gaps-reopen` covers the hang that the last one fixes: run it, with nixpkgs pinned to your commit, after changing that commit or moving `prime` to a newer release.
+- Commits that change only this file (subject `AGENTS.md: ...`).
 
-Keep each change in a commit of its own, and each upstream fix's diff as close to upstream's as 6.18 allows, so that `prime` rebases with few conflicts. Give a patch of your own a kernel-style subject (`subsystem: summary`, as `git log --oneline -- FILE` shows for the files it touches) and message. In either kind of commit, put the `Model-output:` and `Session-file:` lines that "Commit sizes and messages" asks for at the end of the message.
+Keep each change in a commit of its own, and each upstream fix's diff as close to upstream's as 6.18 allows, so that `prime` rebases with few conflicts. Give a patch of your own a kernel-style subject (`subsystem: summary`, as `git log --oneline -- FILE` shows for the files it touches) and message. Never add a `Signed-off-by:` line: it would certify the Developer's Certificate of Origin in the user's name. In each new commit, put the `Model-output:` and `Session-file:` lines that "Commit sizes and messages" asks for at the end of the message, after any `[ prime: ... ]` note.
 
-To move `prime` to a newer 6.18.y release, `git fetch stable tag v6.18.N`, then rebase `prime` onto `v6.18.N` in a `git clone --shared` copy (the rules in "Using git safely" apply). The rebase drops a commit by itself only when the release has exactly the same change, so for each upstream fix, look for the release's version of it with `git log v6.18.66..v6.18.N --grep=<sha>`, and drop the fork's commit if there is one, unless its notes say that it must stay longer. Then name the new base tag at the top of this section, and give nixpkgs the new `rev` and `hash`.
+Linus's tree has had its own `AGENTS.md` (a symlink to `README`) since 7.4-rc1. If a rebase brings it in, keep this file, and point to `Documentation/process/coding-assistants.rst` from it.
+
+## Moving `prime` to a newer 6.18.y release
+
+1. `git fetch stable tag v6.18.N`. Run nixpkgs's `kernel-pending.py` against the new release (prime-security-sweep's SKILL.md shows how): it reads the fork's `commit <sha> upstream.` lines and prints `CARRIED ... (in v6.18.N: drop it)` for each fix that the release has, unless a later stable commit reverted it. Don't decide by `git log --grep`: reverts and `Fixes:` lines name the same sha. Also look in the release for the user's own patches, by subject (`git log v6.18.66..v6.18.N --grep=SUBJECT -i`) and by changed lines (`-S`). Read each such commit's notes before dropping it: some say when it can go.
+2. In a `git clone --shared` copy of this checkout, make a branch `prime-work` at `prime` and rebase it onto `v6.18.N`, dropping those commits by name (a non-interactive `git rebase -i` with `GIT_SEQUENCE_EDITOR` set to a script that deletes their lines), with `--reapply-cherry-picks --empty=stop`, so that no other commit disappears without a decision. Then, in a commit on `prime-work`, change the base tag and the date next to it at the top of "This fork", and every other `v6.18.66` in this file.
+3. Check with `git range-diff v6.18.66..origin/prime v6.18.N..prime-work` that each kept commit still makes the same change.
+4. Land the branch in this checkout with nixpkgs's `.claude/skills/prime-security-sweep/scripts/land.sh --rewritten CLONE OLD_PRIME` (it lands `prime-work`), where OLD_PRIME is the full sha that `prime` had when you made the clone. Then give the user `git push --force-with-lease=prime:<OLD_PRIME> ludios prime`. nixpkgs can fetch the new `rev` only once the user has pushed it.
 
 # Before committing
 
-Compile what each commit touches, with prime's kernel configuration: a fix that applies cleanly can still use a helper that 6.18 lacks. For example, for `fs/smb/client/`:
+Compile what each commit touches, with prime's kernel configuration: a fix that applies cleanly can still use a helper that 6.18 lacks. In the shell of the kernel's own build inputs (`nix-shell -A linux_6_18` fails with `boost::bad_format_string`), in a fresh directory of your own, for example for `fs/smb/client/`:
 
-	nix-build ~/code/system/nixpkgs -A linux_6_18.configfile -o /tmp/linux-6.18-config
-	nix-shell -I nixpkgs=$HOME/code/system/nixpkgs -p gnumake gcc flex bison bc perl elfutils openssl python3 zlib pkg-config pahole --run '
-		mkdir -p out && cp /tmp/linux-6.18-config out/.config && chmod u+w out/.config &&
-		make O=out olddefconfig && make O=out -j"$(nproc)" fs/smb/client/'
+	d=$(mktemp -d /tmp/linux-build.XXXXXX)
+	nix-build ~/code/system/nixpkgs -A linux_6_18.configfile -o $d/configfile &&
+	nix-shell -I nixpkgs=$HOME/code/system/nixpkgs -E 'with import <nixpkgs> { }; mkShell { inputsFrom = [ linux_6_18 ]; RUST_LIB_SRC = rustPlatform.rustLibSrc; }' --run "
+		cp $d/configfile $d/.config && chmod u+w $d/.config &&
+		make O=$d ARCH=x86_64 olddefconfig &&
+		diff <(grep -v CC_CAN_LINK $d/configfile) <(grep -v CC_CAN_LINK $d/.config) &&
+		make O=$d ARCH=x86_64 -j\$(nproc) fs/smb/client/"
 
-The kernel's build puts a `.gitignore` that ignores everything into `out/`. Don't use `nix-shell -A linux_6_18`: it fails with `boost::bad_format_string` (as of 2026-11).
+The `diff` checks that `olddefconfig` kept prime's configuration (`CONFIG_CC_CAN_LINK` differs because this shell can link programs, which the configfile's build can't). Check that `$d` has the objects of the files that the commit changed: `make` succeeds without building anything in a directory whose options are off. A change to a header, an exported function or Kconfig can break code in other directories, so build the whole kernel through nixpkgs for those. Delete `$d` when you are done.
 
-Run `scripts/checkpatch.pl -g <commit>` on the user's own patches, but not on upstream's fixes, whose style is upstream's.
+Run `scripts/checkpatch.pl --no-signoff -g <commit>` on the user's own patches, but not on upstream's fixes, whose style is upstream's. It warns about the `Session-file:` line's length; ignore that.
 
 Full kernel builds and VM tests go through nixpkgs: see `~/code/system/nixpkgs/ai-notes/Kernel patch testing.md`, and, to build a commit that isn't pushed yet, "Pinning a commit before it is pushed" in `~/code/system/nixpkgs/ai-notes/Ludios forks pinned by prime.md`.
 
