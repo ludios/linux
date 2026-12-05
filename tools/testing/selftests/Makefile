@@ -92,6 +92,7 @@ TARGETS += proc
 TARGETS += pstore
 TARGETS += ptrace
 TARGETS += openat2
+TARGETS += ramclaim
 TARGETS += resctrl
 TARGETS += riscv
 TARGETS += rlimits
