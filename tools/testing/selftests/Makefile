@@ -109,6 +109,7 @@ TARGETS += prctl
 TARGETS += proc
 TARGETS += pstore
 TARGETS += ptrace
+TARGETS += ramclaim
 TARGETS += rdma
 TARGETS += resctrl
 TARGETS += riscv
