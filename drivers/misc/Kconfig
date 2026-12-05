@@ -514,6 +514,26 @@ config HISI_HIKEY_USB
 	  switching between the dual-role USB-C port and the USB-A host ports
 	  using only one USB controller.
 
+config RAMCLAIM
+	tristate "Claim RAM by page frame number (for RAM testers)"
+	depends on X86_64 && CONTIG_ALLOC && MEMORY_FAILURE
+	help
+	  This driver provides /dev/ramclaim, through which a program with
+	  CAP_SYS_ADMIN can take chosen page frames of RAM out of use (a
+	  pageblock or less at a time), map them, give them back, and retire
+	  the ones that it found to be bad. A program that tests the RAM of a
+	  running machine, such as dimmscrub, needs this to reach the RAM
+	  that other programs and the page cache use.
+	  See Documentation/misc-devices/ramclaim.rst.
+
+	  It needs CONTIG_ALLOC, which a kernel has with MEMORY_HOTPLUG and
+	  COMPACTION, or with CMA.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called ramclaim.
+
+	  If unsure, say N.
+
 config OPEN_DICE
 	tristate "Open Profile for DICE driver"
 	depends on OF_RESERVED_MEM
