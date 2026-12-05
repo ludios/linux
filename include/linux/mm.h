@@ -4264,6 +4264,7 @@ extern const struct attribute_group memory_failure_attr_group;
 extern void memory_failure_queue(unsigned long pfn, int flags);
 void num_poisoned_pages_inc(unsigned long pfn);
 void num_poisoned_pages_sub(unsigned long pfn, long i);
+bool hwpoison_retire_page(struct page *page);
 #else
 static inline void memory_failure_queue(unsigned long pfn, int flags)
 {
@@ -4275,6 +4276,11 @@ static inline void num_poisoned_pages_inc(unsigned long pfn)
 
 static inline void num_poisoned_pages_sub(unsigned long pfn, long i)
 {
+}
+
+static inline bool hwpoison_retire_page(struct page *page)
+{
+	return false;
 }
 #endif
 
