@@ -213,10 +213,29 @@ void get_online_mems(void)
 	percpu_down_read(&mem_hotplug_lock);
 }
 
+/**
+ * try_get_online_mems - get_online_mems() without the wait
+ *
+ * For a caller that would rather give up than wait for a memory hotplug
+ * operation: an offlining can go on for as long as a page can't be migrated,
+ * and a task that waits for it can't be killed.
+ *
+ * Context: Process context. Doesn't sleep.
+ * Return: true if the caller now holds what get_online_mems() gives, to be
+ * given back with put_online_mems(); false if a hotplug operation holds, or
+ * is about to take, the lock.
+ */
+bool try_get_online_mems(void)
+{
+	return percpu_down_read_trylock(&mem_hotplug_lock);
+}
+EXPORT_SYMBOL_GPL(try_get_online_mems);
+
 void put_online_mems(void)
 {
 	percpu_up_read(&mem_hotplug_lock);
 }
+EXPORT_SYMBOL_GPL(put_online_mems);
 
 bool movable_node_enabled = false;
 
