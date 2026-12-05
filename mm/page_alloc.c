@@ -6995,7 +6995,8 @@ static void alloc_contig_dump_pages(struct list_head *page_list)
 
 /* [start, end) must belong to a single zone. */
 static int __alloc_contig_migrate_range(struct compact_control *cc,
-					unsigned long start, unsigned long end)
+					unsigned long start, unsigned long end,
+					acr_flags_t alloc_flags)
 {
 	/* This function is based on compact_zone() from compaction.c. */
 	unsigned int nr_reclaimed;
@@ -7028,9 +7029,17 @@ static int __alloc_contig_migrate_range(struct compact_control *cc,
 			break;
 		}
 
-		nr_reclaimed = reclaim_clean_pages_from_list(cc->zone,
-							&cc->migratepages);
-		cc->nr_migratepages -= nr_reclaimed;
+		/*
+		 * Dropping clean file folios (and lazily freed anonymous
+		 * ones) is cheaper than migrating them, but whoever reads the
+		 * files next pays for it.
+		 */
+		if (!(alloc_flags & ACR_FLAGS_MIGRATE_CLEAN)) {
+			nr_reclaimed =
+				reclaim_clean_pages_from_list(cc->zone,
+							      &cc->migratepages);
+			cc->nr_migratepages -= nr_reclaimed;
+		}
 
 		ret = migrate_pages(&cc->migratepages, alloc_migration_target,
 			NULL, (unsigned long)&mtc, cc->mode, MR_CONTIG_RANGE, NULL);
@@ -7118,7 +7127,10 @@ static int __alloc_contig_verify_gfp_mask(gfp_t gfp_mask, gfp_t *gfp_cc_mask)
  * alloc_contig_range() -- tries to allocate given range of pages
  * @start:	start PFN to allocate
  * @end:	one-past-the-last PFN to allocate
- * @alloc_flags:	allocation information
+ * @alloc_flags:	allocation information: %ACR_FLAGS_CMA for a range in a CMA
+ *		area; %ACR_FLAGS_MIGRATE_CLEAN to migrate the range's clean
+ *		file folios and lazily freed anonymous folios like all
+ *		others, instead of dropping them
  * @gfp_mask:	GFP mask. Node/zone/placement hints are ignored; only some
  *		action and reclaim modifiers are supported. Reclaim modifiers
  *		control allocation behavior during compaction/migration/reclaim.
@@ -7208,7 +7220,7 @@ int alloc_contig_range_noprof(unsigned long start, unsigned long end,
 	 * allocated.  So, if we fall through be sure to clear ret so that
 	 * -EBUSY is not accidentally used or returned to caller.
 	 */
-	ret = __alloc_contig_migrate_range(&cc, start, end);
+	ret = __alloc_contig_migrate_range(&cc, start, end, alloc_flags);
 	if (ret && ret != -EBUSY)
 		goto done;
 
