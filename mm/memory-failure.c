@@ -212,6 +212,34 @@ static bool page_handle_poison(struct page *page, bool hugepage_or_freepage, boo
 	return true;
 }
 
+/**
+ * hwpoison_retire_page - poison a page that its owner found bad
+ * @page: a page of order 0 that the caller allocated, that nothing else uses,
+ *	  and that the caller will never free
+ *
+ * For an owner that tested the page's memory and found it bad. The page is
+ * marked PageHWPoison and counted as poisoned while its owner still has it,
+ * so it never goes back to the page allocator, where something that can't be
+ * migrated could take it before a soft_offline_page() gets to it.
+ *
+ * The reference that the page was allocated with stays with the page. Once
+ * it is the page's only one, the page is in the state in which soft-offlining
+ * leaves a page that was in use, and unpoison_memory() can put it back into
+ * use like such a page. An owner that goes on using the page for a while must
+ * hold a second reference meanwhile, which makes unpoison_memory() refuse.
+ *
+ * Context: Process context.
+ * Return: true if this poisoned the page; false if it was poisoned already.
+ */
+bool hwpoison_retire_page(struct page *page)
+{
+	if (TestSetPageHWPoison(page))
+		return false;
+	num_poisoned_pages_inc(page_to_pfn(page));
+	return true;
+}
+EXPORT_SYMBOL_GPL(hwpoison_retire_page);
+
 static hwpoison_filter_func_t __rcu *hwpoison_filter_func __read_mostly;
 
 void hwpoison_filter_register(hwpoison_filter_func_t *filter)
