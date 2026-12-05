@@ -905,6 +905,7 @@ void lru_add_drain_all(void)
 	lru_add_drain();
 }
 #endif /* CONFIG_SMP */
+EXPORT_SYMBOL_GPL(lru_add_drain_all);
 
 /**
  * lru_cache_drain_for_folio() - drain LRU caches if the caches might hold
