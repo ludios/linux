@@ -952,6 +952,7 @@ struct compact_control {
 					 * ensure forward progress.
 					 */
 	bool alloc_contig;		/* alloc_contig_range allocation */
+	bool no_hugetlb;		/* alloc_contig: leave hugetlb folios alone */
 };
 
 /*
