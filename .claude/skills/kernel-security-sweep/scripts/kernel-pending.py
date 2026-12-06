@@ -120,7 +120,7 @@ assert all(MEMORY.search(example) for example in MEMORY_EXAMPLES), "MEMORY misse
 assert not any(MEMORY.search(example) for example in NOT_MEMORY_EXAMPLES), "MEMORY matches a non-example"
 CORE = re.compile(
     r"^(net/[^/]+\.c$|net/(core|ipv4|ipv6|netfilter|sched|unix|packet|netlink|xfrm|bridge|8021q|tls|sctp"
-    r"|mptcp|vmw_vsock|openvswitch|ethtool|key|can|l2tp|tipc|rxrpc|smc)/|include/(net|linux)/"
+    r"|mptcp|vmw_vsock|openvswitch|ethtool|key|can|l2tp|tipc|rxrpc|smc|bluetooth)/|include/(net|linux)/"
     r"|fs/[^/]+\.c$|fs/(btrfs|overlayfs|fuse|proc|notify|kernfs|ext4|xfs|nfs|smb/client|ntfs3)/"
     r"|mm/|kernel/|io_uring/|ipc/|security/|lib/|block/|crypto/|virt/kvm/|arch/x86/kvm/"
     r"|drivers/net/(tun|veth|macvlan|ipvlan|macsec|vxlan|geneve|wireguard|bonding|team|vrf|netkit)"
