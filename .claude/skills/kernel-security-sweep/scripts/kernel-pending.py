@@ -135,18 +135,22 @@ UPSTREAM_REF = re.compile(
     re.IGNORECASE | re.MULTILINE)
 # ...and a stable revert says "This reverts commit <stable sha> which is commit <upstream sha>
 # upstream" (often wrapped), a backported mainline revert "This reverts commit <upstream sha>"
-# (sometimes abbreviated) next to its own "commit <sha> upstream" line
+# (sometimes abbreviated) next to its own "commit <sha> upstream" line; both also come as
+# "Revert commit <sha>" (9d275d40b6ec and 5c4b190040bd in 6.18.y)
 STABLE_REVERT = re.compile(
-    r"This\s+reverts\s+commit\s+([0-9a-f]{12,40})(?:\s*,?\s*which\s+is\s+commit\s+([0-9a-f]{40})\s+upstream)?",
+    r"(?:This\s+reverts|Revert)\s+commit\s+([0-9a-f]{12,40})"
+    r"(?:\s*,?\s*which\s+is\s+commit\s+([0-9a-f]{40})\s+upstream)?",
     re.IGNORECASE)
 # A stable-queue patch header names the upstream commits it backports on lines of their own
 QUEUE_BACKPORT = re.compile(
     r"^(?:commit ([0-9a-f]{40}) upstream\.?|\[ *Upstream commit ([0-9a-f]{40}) *\]"
     r"|\(cherry picked from commit ([0-9a-f]{40})\))[ \t]*$", re.MULTILINE | re.IGNORECASE)
 # ...and the commit a revert undoes: "which is commit <sha> upstream" (often wrapped) in a stable
-# revert, "This reverts commit <sha>" (sometimes abbreviated) in a backported mainline revert
+# revert, "This reverts commit <sha>" or "Revert commit <sha>" (sometimes abbreviated) in a
+# backported mainline revert
 QUEUE_REVERT = re.compile(
-    r"which\s+is\s+commit\s+([0-9a-f]{40})\s+upstream|This\s+reverts\s+commit\s+([0-9a-f]{12,40})", re.IGNORECASE)
+    r"which\s+is\s+commit\s+([0-9a-f]{40})\s+upstream|(?:This\s+reverts|Revert)\s+commit\s+([0-9a-f]{12,40})",
+    re.IGNORECASE)
 FOLLOWS = re.compile(r"^(?:Fixes: *|This reverts commit )([0-9a-f]{12,40})", re.MULTILINE)
 
 
