@@ -20,6 +20,7 @@ struct address_space;
 struct inode;
 struct btrfs_inode;
 struct btrfs_ordered_extent;
+struct extent_map;
 
 /*
  * We want to make sure that amount of RAM required to uncompress an extent is
@@ -106,7 +107,7 @@ void btrfs_submit_compressed_write(struct btrfs_ordered_extent *ordered,
 				   struct folio **compressed_folios,
 				   unsigned int nr_folios, blk_opf_t write_flags,
 				   bool writeback);
-void btrfs_submit_compressed_read(struct btrfs_bio *bbio);
+void btrfs_submit_compressed_read(struct btrfs_bio *bbio, const struct extent_map *em);
 
 int btrfs_compress_str2level(unsigned int type, const char *str, int *level_ret);
 
