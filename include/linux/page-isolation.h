@@ -46,14 +46,20 @@ static inline void set_pageblock_isolate(struct page *page)
  *				 reported in this mode.
  * PB_ISOLATE_MODE_CMA_ALLOC   - isolate for CMA allocations
  * PB_ISOLATE_MODE_OTHER       - isolate for other purposes
- * PB_ISOLATE_MODE_NO_HUGETLB  - as PB_ISOLATE_MODE_OTHER, but hugetlb pages
- *				 count as unmovable
+ * PB_ISOLATE_MODE_CLAIM       - isolate for a caller that takes whatever part
+ *				 of memory it can get: hugetlb pages count as
+ *				 unmovable, and other unmovable pages fail the
+ *				 isolation only if they are in the requested
+ *				 range, not if they are elsewhere in its
+ *				 pageblocks. A pageblock that has a reserved
+ *				 or a hugetlb page, or that belongs to the
+ *				 highatomic reserve, isn't isolated at all.
  */
 enum pb_isolate_mode {
 	PB_ISOLATE_MODE_MEM_OFFLINE,
 	PB_ISOLATE_MODE_CMA_ALLOC,
 	PB_ISOLATE_MODE_OTHER,
-	PB_ISOLATE_MODE_NO_HUGETLB,
+	PB_ISOLATE_MODE_CLAIM,
 };
 
 void __meminit init_pageblock_migratetype(struct page *page,

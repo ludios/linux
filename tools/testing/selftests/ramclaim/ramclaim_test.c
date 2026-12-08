@@ -306,7 +306,6 @@ TEST_F(ramclaim, a_part_of_a_pageblock_can_be_claimed)
 {
 	uint64_t frame, half;
 	unsigned char *page, *mapped;
-	int result;
 
 	/* A pageblock that can be claimed as a whole, given back for the test. */
 	page = claim_under_own_page(self->device, 13, &frame);
@@ -333,18 +332,12 @@ TEST_F(ramclaim, a_part_of_a_pageblock_can_be_claimed)
 	EXPECT_EQ(EBUSY, claim_pages(self->device, frame, 4));
 	EXPECT_EQ(EBUSY, claim(self->device, frame));
 	/*
-	 * Outside ZONE_MOVABLE, the claimed pages, which can't be moved, keep
-	 * the rest of their pageblock from being claimed. Where it can be
-	 * claimed, one mapping can then cover the whole pageblock.
+	 * The claimed pages, which can't be moved, don't keep the rest of
+	 * their pageblock from being claimed. One mapping can then cover the
+	 * whole pageblock.
 	 */
-	result = claim_pages(self->device, frame, 3);
-	if (result) {
-		EXPECT_EQ(EBUSY, result);
-		EXPECT_EQ(EBUSY, claim_pages(self->device, frame + half, half));
-		EXPECT_TRUE(filled(page, 13));
-		return;
-	}
-	ASSERT_EQ(0, claim_pages(self->device, frame + half, half));
+	ASSERT_EQ(0, claim_again(self->device, frame, 3));
+	ASSERT_EQ(0, claim_again(self->device, frame + half, half));
 	mapped = map_pageblock(self->device, frame, MAP_SHARED);
 	ASSERT_NE(MAP_FAILED, mapped);
 	EXPECT_TRUE(all_zero(mapped, 3 * page_size));
