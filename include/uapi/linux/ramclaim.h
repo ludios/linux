@@ -52,4 +52,32 @@ struct ramclaim_range {
  */
 #define RAMCLAIM_IOC_RETIRE	_IOW(RAMCLAIM_IOC_MAGIC, 2, __u64)
 
+/* Where to put the answer of RAMCLAIM_IOC_UNMOVABLE for a pageblock. */
+struct ramclaim_unmovable {
+	__u64 pfn;		/* the pageblock's first page */
+	__u64 bitmap;		/* the address of an array of __u64 */
+	__u64 bitmap_bytes;	/* the array's size */
+};
+
+/*
+ * Finds the pages of a pageblock that a claim can't have now, for the
+ * pageblock that the argument points to. The array has a bit for each page of
+ * the pageblock: its size must be the pageblock's pages / 8, rounded up to a
+ * multiple of 8. The kernel sets bit (i % 64) of element (i / 64) if a claim
+ * of a run with page pfn + i fails because of that page, and clears the bit
+ * if it doesn't. Every bit is set if no part of the pageblock can be claimed.
+ *
+ * This is for picking the runs to claim in a pageblock whose claim as a whole
+ * failed with EBUSY. It is a look at pages that nothing holds still: a claim
+ * of a run whose bits are all clear can still fail, as a whole, because a
+ * page can't be moved now, or has changed hands since. In ZONE_MOVABLE, only
+ * reserved pages and hugetlb pages get their bits set.
+ *
+ * Fails with EINVAL if pfn isn't a pageblock's first page or bitmap_bytes is
+ * wrong; with ENXIO if the pageblock isn't all online memory of one zone;
+ * with EBUSY while memory is being hot-plugged or offlined; with ENOMEM if
+ * memory is too short; with EFAULT if the array can't be written.
+ */
+#define RAMCLAIM_IOC_UNMOVABLE	_IOW(RAMCLAIM_IOC_MAGIC, 3, struct ramclaim_unmovable)
+
 #endif /* _UAPI_LINUX_RAMCLAIM_H */
