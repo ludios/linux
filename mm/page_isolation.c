@@ -204,6 +204,52 @@ static bool claim_refuses_pageblock(struct page *page)
 	return false;
 }
 
+/**
+ * pageblock_unmovable_pages() - find the pages of a pageblock that fail a claim
+ * @pfn: the pageblock's first PFN
+ * @unmovable: a bitmap of pageblock_nr_pages bits. On return, bit i is set if
+ *	       a range that has page @pfn + i fails isolation in
+ *	       %PB_ISOLATE_MODE_CLAIM.
+ *
+ * For a caller that picks the ranges of a pageblock on which to try
+ * alloc_contig_range() with %ACR_FLAGS_CLAIM. Every bit is set if the
+ * pageblock isn't isolated at all in that mode, or is isolated already.
+ *
+ * The answer is a look at pages that nothing holds still, as the check of the
+ * isolation itself is: a clear bit doesn't promise that the page can be
+ * migrated, or that it is the same page by the time the caller acts.
+ *
+ * The pageblock must be online memory of one zone, and the caller must keep
+ * it from going offline.
+ */
+void pageblock_unmovable_pages(unsigned long pfn, unsigned long *unmovable)
+{
+	struct page *page = pfn_to_page(pfn);
+	struct zone *zone = page_zone(page);
+	unsigned long flags;
+	unsigned long i = 0;
+
+	VM_WARN_ON_ONCE(!pageblock_aligned(pfn));
+	bitmap_zero(unmovable, pageblock_nr_pages);
+	/* page_is_unmovable() reads the order of a free page. */
+	spin_lock_irqsave(&zone->lock, flags);
+	if (is_migrate_isolate_page(page) || is_migrate_cma_page(page) ||
+	    claim_refuses_pageblock(page)) {
+		bitmap_fill(unmovable, pageblock_nr_pages);
+	} else {
+		while (i < pageblock_nr_pages) {
+			unsigned long step = 1;
+
+			if (page_is_unmovable(zone, pfn_to_page(pfn + i),
+					      PB_ISOLATE_MODE_CLAIM, &step))
+				__set_bit(i, unmovable);
+			i += step;
+		}
+	}
+	spin_unlock_irqrestore(&zone->lock, flags);
+}
+EXPORT_SYMBOL_GPL(pageblock_unmovable_pages);
+
 /*
  * This function set pageblock migratetype to isolate if no unmovable page is
  * present in [start_pfn, end_pfn). The pageblock must intersect with
