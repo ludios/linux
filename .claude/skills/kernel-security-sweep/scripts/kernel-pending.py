@@ -90,7 +90,8 @@ MEMORY = re.compile(
     r"|\b(?:can|could|may|might|would|will)\s+(?:then\s+|still\s+)?outlive\b"
     r"|\boutliv(?:e|es|ed|ing)\b[^.]{0,40}?\b(?:grace\s+period|lifetime|reference)"
     r"|\b(?:already|has\s+been|had\s+been|have\s+been)\s+freed\b|\bafter\s+(?:it|they)\s+(?:is|are|was|were)\s+freed\b"
-    r"|\b(?:dangling|stale)\s+pointer",
+    r"|\b(?:dangling|stale)\s+pointer"
+    r"|\b(?:unlink|free|delet|remov)\w*\b[^.]{0,80}?\bwithout\s+(?:holding\s+)?(?:its|the|their)\s+(?:\w+\s+)?(?:spin)?lock\b",
     re.IGNORECASE,
 )
 # Wordings that MEMORY must match; the commented ones come from fixes it once missed
@@ -103,6 +104,7 @@ MEMORY_EXAMPLES = (
     "mip6_addr_swap() can write after the data",  # 30c71476d842
     "and writes far outside the skb",  # ee36c9aa44ef
     "A reconfigure request can outlive close().",  # f50b32aa233d
+    "unlinking and freeing tb2 from the original bhash2 bucket without holding its spinlock",  # 7c13d5d5afb4
     "which corrupts skb_shared_info",
     "writes past the end of the filesystem's buffer",
     "the socket is used after it was freed",
