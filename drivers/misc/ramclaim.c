@@ -242,54 +242,35 @@ out:
 
 /*
  * Tell user space which pages of the pageblock that @arg names a claim can't
- * have now.
+ * have now. This only looks: the struct pages are read under the memory
+ * hotplug lock, which keeps them (see ramclaim_claim() for why the lock is
+ * only tried).
  */
 static long ramclaim_unmovable(const struct ramclaim_unmovable *arg)
 {
+	/* On x86-64, which the driver is for, a pageblock's size is constant. */
+	DECLARE_BITMAP(unmovable, pageblock_nr_pages);
+	u64 answer[BITS_TO_U64(pageblock_nr_pages)];
 	unsigned long pfn = arg->pfn;
-	size_t words = BITS_TO_U64(pageblock_nr_pages);
-	unsigned long *unmovable;
-	u64 *answer;
-	long ret = 0;
 
 	/* A pageblock whose page frame numbers fit in an unsigned long. */
 	if (pfn != arg->pfn || !pageblock_aligned(pfn) ||
 	    pfn + pageblock_nr_pages < pfn ||
-	    arg->bitmap_bytes != words * sizeof(u64))
+	    arg->bitmap_bytes != sizeof(answer))
 		return -EINVAL;
-	unmovable = bitmap_alloc(pageblock_nr_pages, RAMCLAIM_GFP);
-	answer = kmalloc_array(words, sizeof(u64), RAMCLAIM_GFP);
-	if (!unmovable || !answer) {
-		ret = -ENOMEM;
-		goto out;
+	if (!try_get_online_mems())
+		return -EBUSY;
+	if (!ramclaim_pageblock_valid(pfn)) {
+		put_online_mems();
+		return -ENXIO;
 	}
-
-	/* As before a claim: a page in a CPU's LRU batch looks unmovable. */
-	lru_add_drain_all();
-	/*
-	 * The struct pages are only looked at here, so the lock is enough to
-	 * keep them; see ramclaim_claim() for why it is only tried.
-	 */
-	if (!try_get_online_mems()) {
-		ret = -EBUSY;
-		goto out;
-	}
-	if (ramclaim_pageblock_valid(pfn))
-		pageblock_unmovable_pages(pfn, unmovable);
-	else
-		ret = -ENXIO;
+	pageblock_unmovable_pages(pfn, unmovable);
 	put_online_mems();
-	if (ret)
-		goto out;
 
 	bitmap_to_arr64(answer, unmovable, pageblock_nr_pages);
-	if (copy_to_user(u64_to_user_ptr(arg->bitmap), answer,
-			 words * sizeof(u64)))
-		ret = -EFAULT;
-out:
-	kfree(answer);
-	bitmap_free(unmovable);
-	return ret;
+	if (copy_to_user(u64_to_user_ptr(arg->bitmap), answer, sizeof(answer)))
+		return -EFAULT;
+	return 0;
 }
 
 /* Retire the page at @pfn, which @rf's file must have claimed. */
@@ -330,6 +311,9 @@ static long ramclaim_ioctl(struct file *file, unsigned int cmd,
 			return -EFAULT;
 		return ramclaim_retire(rf, pfn);
 	case RAMCLAIM_IOC_UNMOVABLE:
+		/* The answer tells where the kernel's own pages are. */
+		if (!(file->f_mode & FMODE_WRITE))
+			return -EBADF;
 		if (copy_from_user(&unmovable, (void __user *)arg,
 				   sizeof(unmovable)))
 			return -EFAULT;

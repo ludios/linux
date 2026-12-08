@@ -14,13 +14,13 @@ Without this device, a program can choose frames only a memory block at a time
 (128 MiB or more on x86-64), by offlining the block, and the kernel refuses to
 offline a block that holds a single page it can't move. A claim through this
 device is of a run of pages inside one pageblock (2 MiB on most machines), and
-a page that the kernel can't move fails only the claims of the runs that have
-it, so the tester can claim the runs of pages around such a page.
+most pages that the kernel can't move fail only the claims of the runs that
+have them, so the tester can claim the runs of pages around such a page.
 
 Opening the device takes ``CAP_SYS_ADMIN`` (in the initial user namespace);
 the device node is made with mode 0600. Whoever holds the open file
-descriptor afterwards can use it; claiming and retiring need a descriptor
-that is open for writing.
+descriptor afterwards can use it; everything but
+``RAMCLAIM_IOC_PAGEBLOCK_PAGES`` needs a descriptor that is open for writing.
 
 Interface
 =========
@@ -71,32 +71,39 @@ The ioctls and their structures are defined in ``<linux/ramclaim.h>``.
     A claim that fails may have moved some of the run's pages already. A
     claim takes all of its run or nothing: one page that can't be moved fails
     it, so a claimer that wants the rest of the run claims the pages before
-    and after that page.
+    and after that page. A large folio (a transparent huge page, say) with
+    pages in the run is moved whole, with its pages outside the run.
 
 ``RAMCLAIM_IOC_UNMOVABLE``
     Takes a pointer to a ``struct ramclaim_unmovable``: the page frame number
     of a pageblock's first page, and the address and size in bytes of an
     array of ``__u64`` with a bit for each page of the pageblock (the size is
     the pageblock's pages / 8, rounded up to a multiple of 8). The kernel
-    sets bit ``i % 64`` of element ``i / 64`` if a claim of a run that has
-    page ``pfn + i`` fails because of that page (the kernel takes the page
-    for unmovable), and clears the bit otherwise. It sets every bit if no
-    part of the pageblock can be claimed: for the reasons that are about the
-    whole pageblock under ``EBUSY`` above.
+    sets bit ``i % 64`` of element ``i / 64`` if it takes page ``pfn + i``
+    for one that it can't move, which fails every claim of a run with that
+    page, and clears the bit otherwise. It sets every bit if the pageblock
+    is part of a CMA area or of the reserve for atomic allocations, has a
+    reserved page or a huge page of a hugetlb pool, or is being isolated by
+    something else at that moment.
 
-    This is for picking the runs to claim in a pageblock whose claim as a
-    whole failed with ``EBUSY``. The answer is a look at pages that nothing
-    holds still, with the test that a claim itself starts with: a claim of
-    a run whose bits are all clear can still fail (a page is pinned, or was
-    allocated since), and a page whose bit is set can be free a moment later.
-    In ``ZONE_MOVABLE``, that test takes every page for movable unless it is
-    reserved or a huge page of a hugetlb pool, so the answer there doesn't
-    show a page that is claimed or the kernel's own.
+    This is for picking the runs to claim in a pageblock, right after a claim
+    of the whole pageblock failed with ``EBUSY``: that claim has made the
+    CPUs flush their batches of pages, in which a page looks unmovable, and
+    this ioctl doesn't. The answer is a look at pages that nothing holds
+    still, and it is the look that a claim starts with, not its outcome: a
+    claim of a run whose bits are all clear can still fail (a page is pinned,
+    or was allocated since), and a page whose bit is set can be free a
+    moment later. In ``ZONE_MOVABLE``, the kernel takes every page that is in
+    use for movable until it has tried to move it, so the answer there
+    doesn't show a page that is claimed or the kernel's own. A set bit can
+    also be a free page in a CPU's list of free pages, which a claim could
+    have got.
 
-    Errors: ``EINVAL`` if the frame number isn't a pageblock's first or the
-    size is wrong; ``ENXIO`` if the pageblock isn't all online memory of one
-    zone; ``EBUSY`` while memory is being hot-plugged or offlined;
-    ``ENOMEM``; ``EFAULT`` for a bad pointer.
+    Errors: ``EBADF`` if the file isn't open for writing; ``EINVAL`` if the
+    frame number isn't a pageblock's first, the pageblock has a frame number
+    that the kernel can't hold, or the size is wrong; ``ENXIO`` if the
+    pageblock isn't all online memory of one zone; ``EBUSY`` while memory is
+    being hot-plugged or offlined; ``EFAULT`` for a bad pointer.
 
 ``RAMCLAIM_IOC_RETIRE``
     Takes a pointer to a ``__u64`` that holds the page frame number of one
@@ -151,13 +158,14 @@ Notes
   free huge page to move to. Claims leave the huge pages of hugetlb pools
   alone: while the kernel empties a pageblock, a free huge page in it can't be
   handed out, which could fail a page fault of the pool's user.
-- Each claim that gets as far as moving pages makes every CPU flush its
-  batches of pages (``lru_cache_disable()``, with an expedited RCU grace
-  period), whatever the size of the run. A claimer that claims many short
-  runs pays that for each.
+- Each claim makes the CPUs flush their batches of pages, and one that gets
+  as far as moving pages does so again after an expedited RCU grace period
+  (``lru_cache_disable()``), whatever the size of the run. A claimer that
+  claims many short runs pays that for each.
 - While the kernel empties a run, its whole pageblock is isolated: the
-  pageblock's free pages can't be allocated, and (with ``CONFIG_CMA``) a
-  long-term pin of a page in it migrates the page first.
+  allocator doesn't hand out the pageblock's free pages, and (with
+  ``CONFIG_CMA``) a long-term pin of a page in the pageblock has the kernel
+  migrate the page first, and fails if that doesn't work.
 - A claim waits for pages that are locked or under writeback, so it can take
   as long as the I/O it waits for, and can't be killed meanwhile.
 - The kernel moves a claimed page's contents to a page of the same node if it
