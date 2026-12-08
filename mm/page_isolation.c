@@ -208,19 +208,30 @@ static bool claim_refuses_pageblock(struct page *page)
  * pageblock_unmovable_pages() - find the pages of a pageblock that fail a claim
  * @pfn: the pageblock's first PFN
  * @unmovable: a bitmap of pageblock_nr_pages bits. On return, bit i is set if
- *	       a range that has page @pfn + i fails isolation in
- *	       %PB_ISOLATE_MODE_CLAIM.
+ *	       the check that isolation makes in %PB_ISOLATE_MODE_CLAIM refuses
+ *	       a range with page @pfn + i, or if that page is neither in use
+ *	       nor free in the buddy allocator.
  *
  * For a caller that picks the ranges of a pageblock on which to try
  * alloc_contig_range() with %ACR_FLAGS_CLAIM. Every bit is set if the
- * pageblock isn't isolated at all in that mode, or is isolated already.
+ * pageblock isn't isolated at all in that mode, or is isolated now.
  *
- * The answer is a look at pages that nothing holds still, as the check of the
- * isolation itself is: a clear bit doesn't promise that the page can be
- * migrated, or that it is the same page by the time the caller acts.
+ * The check lets through every page that nobody holds a reference to. Most
+ * such pages are free, but some are the later pages of an allocation of
+ * several pages that isn't a compound page, which stay as they are for as
+ * long as the allocation lives: a range with one of them passes the check,
+ * has its other pages migrated, and then fails. Under the zone's lock, the
+ * free pages of the buddy allocator can be told from the rest, so those
+ * pages get their bits set here. So does a free page in a per-CPU list, which
+ * alloc_contig_range() could have got.
+ *
+ * The answer is a look at pages that nothing holds still: a clear bit doesn't
+ * promise that the page can be migrated, or that it is the same page by the
+ * time the caller acts.
  *
  * The pageblock must be online memory of one zone, and the caller must keep
- * it from going offline.
+ * it from going offline. Takes the zone's lock, with interrupts off, for a
+ * look at each page of the pageblock; must not be called with the lock held.
  */
 void pageblock_unmovable_pages(unsigned long pfn, unsigned long *unmovable)
 {
@@ -240,8 +251,11 @@ void pageblock_unmovable_pages(unsigned long pfn, unsigned long *unmovable)
 		while (i < pageblock_nr_pages) {
 			unsigned long step = 1;
 
-			if (page_is_unmovable(zone, pfn_to_page(pfn + i),
-					      PB_ISOLATE_MODE_CLAIM, &step))
+			page = pfn_to_page(pfn + i);
+			if (page_is_unmovable(zone, page, PB_ISOLATE_MODE_CLAIM,
+					      &step) ||
+			    (!PageCompound(page) && !page_ref_count(page) &&
+			     !is_free_buddy_page(page)))
 				__set_bit(i, unmovable);
 			i += step;
 		}
