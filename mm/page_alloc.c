@@ -7130,10 +7130,13 @@ static int __alloc_contig_verify_gfp_mask(gfp_t gfp_mask, gfp_t *gfp_cc_mask)
  * @alloc_flags:	allocation information: %ACR_FLAGS_CMA for a range in a CMA
  *		area; %ACR_FLAGS_MIGRATE_CLEAN to migrate the range's clean
  *		file folios and lazily freed anonymous folios like all
- *		others, instead of dropping them; %ACR_FLAGS_NO_HUGETLB to
- *		fail with -EBUSY where a pageblock of the range has a hugetlb
- *		folio, instead of migrating or replacing the folio (not with
- *		%ACR_FLAGS_CMA)
+ *		others, instead of dropping them; %ACR_FLAGS_CLAIM for a
+ *		caller that takes whatever ranges it can get (not with
+ *		%ACR_FLAGS_CMA): the allocation then fails with -EBUSY where
+ *		a pageblock of the range has a hugetlb folio, instead of
+ *		migrating or replacing the folio, and unmovable pages of
+ *		those pageblocks that aren't in the range itself don't fail
+ *		it (see %PB_ISOLATE_MODE_CLAIM)
  * @gfp_mask:	GFP mask. Node/zone/placement hints are ignored; only some
  *		action and reclaim modifiers are supported. Reclaim modifiers
  *		control allocation behavior during compaction/migration/reclaim.
@@ -7166,11 +7169,11 @@ int alloc_contig_range_noprof(unsigned long start, unsigned long end,
 		.alloc_contig = true,
 	};
 	INIT_LIST_HEAD(&cc.migratepages);
-	cc.no_hugetlb = alloc_flags & ACR_FLAGS_NO_HUGETLB;
+	cc.no_hugetlb = alloc_flags & ACR_FLAGS_CLAIM;
 	enum pb_isolate_mode mode = (alloc_flags & ACR_FLAGS_CMA) ?
 					    PB_ISOLATE_MODE_CMA_ALLOC :
-				    (alloc_flags & ACR_FLAGS_NO_HUGETLB) ?
-					    PB_ISOLATE_MODE_NO_HUGETLB :
+				    (alloc_flags & ACR_FLAGS_CLAIM) ?
+					    PB_ISOLATE_MODE_CLAIM :
 					    PB_ISOLATE_MODE_OTHER;
 
 	/*
@@ -7183,7 +7186,7 @@ int alloc_contig_range_noprof(unsigned long start, unsigned long end,
 
 	/* A CMA range's pageblocks are isolated without a look at their pages. */
 	if (WARN_ON_ONCE((alloc_flags & ACR_FLAGS_CMA) &&
-			 (alloc_flags & ACR_FLAGS_NO_HUGETLB)))
+			 (alloc_flags & ACR_FLAGS_CLAIM)))
 		return -EINVAL;
 
 	gfp_mask = current_gfp_context(gfp_mask);

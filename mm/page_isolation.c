@@ -33,7 +33,7 @@ bool page_is_unmovable(struct zone *zone, struct page *page,
 	 * meanwhile. A caller that isolates much of memory in turn
 	 * leaves hugetlb pages where they are.
 	 */
-	if (mode == PB_ISOLATE_MODE_NO_HUGETLB && PageHuge(page))
+	if (mode == PB_ISOLATE_MODE_CLAIM && PageHuge(page))
 		return true;
 
 	/*
@@ -174,9 +174,41 @@ static struct page *has_unmovable_pages(unsigned long start_pfn, unsigned long e
 }
 
 /*
+ * Whether PB_ISOLATE_MODE_CLAIM refuses the whole pageblock of @page, whatever
+ * range of it is asked for. The mode lets the pages around that range be
+ * unmovable, but the pageblock is still isolated as a whole, and that alone
+ * would do harm to:
+ *
+ * - a hugetlb page, which can't be handed out while it is free in an isolated
+ *   pageblock (see page_is_unmovable());
+ * - the highatomic reserve, whose free pages the caller would take for itself.
+ *
+ * A pageblock with a reserved page is refused too: nothing else isolates one
+ * (CMA areas don't have reserved pages), so nothing shows that it is safe.
+ * CMA's pageblocks are refused by has_unmovable_pages().
+ *
+ * The caller holds the zone's lock.
+ */
+static bool claim_refuses_pageblock(struct page *page)
+{
+	unsigned long pfn = pageblock_start_pfn(page_to_pfn(page));
+	unsigned long end_pfn = pfn + pageblock_nr_pages;
+
+	if (get_pageblock_migratetype(page) == MIGRATE_HIGHATOMIC)
+		return true;
+	for (; pfn < end_pfn; pfn++) {
+		page = pfn_to_page(pfn);
+		if (PageReserved(page) || PageHuge(page))
+			return true;
+	}
+	return false;
+}
+
+/*
  * This function set pageblock migratetype to isolate if no unmovable page is
  * present in [start_pfn, end_pfn). The pageblock must intersect with
- * [start_pfn, end_pfn).
+ * [start_pfn, end_pfn). In PB_ISOLATE_MODE_CLAIM, see also
+ * claim_refuses_pageblock().
  */
 static int set_migratetype_isolate(struct page *page, enum pb_isolate_mode mode,
 			unsigned long start_pfn, unsigned long end_pfn)
@@ -197,6 +229,11 @@ static int set_migratetype_isolate(struct page *page, enum pb_isolate_mode mode,
 	 * set it before us.
 	 */
 	if (is_migrate_isolate_page(page)) {
+		spin_unlock_irqrestore(&zone->lock, flags);
+		return -EBUSY;
+	}
+
+	if (mode == PB_ISOLATE_MODE_CLAIM && claim_refuses_pageblock(page)) {
 		spin_unlock_irqrestore(&zone->lock, flags);
 		return -EBUSY;
 	}
@@ -323,6 +360,10 @@ __first_valid_page(unsigned long pfn, unsigned long nr_pages)
  * @isolate_before:	isolate the pageblock before the boundary_pfn
  * @skip_isolation:	the flag to skip the pageblock isolation in second
  *			isolate_single_pageblock()
+ * @check_start:	the first PFN of the range whose unmovable pages fail
+ *			the isolation; set_migratetype_isolate() cuts the
+ *			range to the pageblock
+ * @check_end:		the first PFN after that range
  *
  * Free and in-use pages can be as big as MAX_PAGE_ORDER and contain more than one
  * pageblock. When not all pageblocks within a page are isolated at the same
@@ -339,7 +380,8 @@ __first_valid_page(unsigned long pfn, unsigned long nr_pages)
  */
 static int isolate_single_pageblock(unsigned long boundary_pfn,
 			enum pb_isolate_mode mode, bool isolate_before,
-			bool skip_isolation)
+			bool skip_isolation, unsigned long check_start,
+			unsigned long check_end)
 {
 	unsigned long start_pfn;
 	unsigned long isolate_pageblock;
@@ -368,8 +410,7 @@ static int isolate_single_pageblock(unsigned long boundary_pfn,
 		VM_BUG_ON(!get_pageblock_isolate(pfn_to_page(isolate_pageblock)));
 	} else {
 		ret = set_migratetype_isolate(pfn_to_page(isolate_pageblock),
-				mode, isolate_pageblock,
-				isolate_pageblock + pageblock_nr_pages);
+				mode, check_start, check_end);
 
 		if (ret)
 			return ret;
@@ -533,10 +574,18 @@ int start_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn,
 	unsigned long isolate_end = pageblock_align(end_pfn);
 	int ret;
 	bool skip_isolation = false;
+	/*
+	 * The first and the last pageblock are checked for unmovable pages as
+	 * a whole, unless the mode lets the pages around the range be
+	 * unmovable.
+	 */
+	bool claim = mode == PB_ISOLATE_MODE_CLAIM;
+	unsigned long check_start = claim ? start_pfn : isolate_start;
+	unsigned long check_end = claim ? end_pfn : isolate_end;
 
 	/* isolate [isolate_start, isolate_start + pageblock_nr_pages) pageblock */
 	ret = isolate_single_pageblock(isolate_start, mode, false,
-			skip_isolation);
+			skip_isolation, check_start, check_end);
 	if (ret)
 		return ret;
 
@@ -544,7 +593,8 @@ int start_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn,
 		skip_isolation = true;
 
 	/* isolate [isolate_end - pageblock_nr_pages, isolate_end) pageblock */
-	ret = isolate_single_pageblock(isolate_end, mode, true, skip_isolation);
+	ret = isolate_single_pageblock(isolate_end, mode, true, skip_isolation,
+			check_start, check_end);
 	if (ret) {
 		unset_migratetype_isolate(pfn_to_page(isolate_start));
 		return ret;

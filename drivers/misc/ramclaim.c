@@ -219,7 +219,7 @@ static long ramclaim_claim(struct ramclaim_file *rf,
 	 * pool in turn.
 	 */
 	ret = alloc_contig_range(start, start + nr_pages,
-				 ACR_FLAGS_MIGRATE_CLEAN | ACR_FLAGS_NO_HUGETLB,
+				 ACR_FLAGS_MIGRATE_CLEAN | ACR_FLAGS_CLAIM,
 				 GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN);
 	mutex_lock(&rf->lock);
 	if (!ret) {
