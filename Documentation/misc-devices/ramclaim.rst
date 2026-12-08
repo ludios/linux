@@ -25,7 +25,7 @@ that is open for writing.
 Interface
 =========
 
-The ioctls and ``struct ramclaim_range`` are defined in ``<linux/ramclaim.h>``.
+The ioctls and their structures are defined in ``<linux/ramclaim.h>``.
 
 ``RAMCLAIM_IOC_PAGEBLOCK_PAGES``
     Takes a pointer to a ``__u64``, and stores the number of pages in a
@@ -72,6 +72,31 @@ The ioctls and ``struct ramclaim_range`` are defined in ``<linux/ramclaim.h>``.
     claim takes all of its run or nothing: one page that can't be moved fails
     it, so a claimer that wants the rest of the run claims the pages before
     and after that page.
+
+``RAMCLAIM_IOC_UNMOVABLE``
+    Takes a pointer to a ``struct ramclaim_unmovable``: the page frame number
+    of a pageblock's first page, and the address and size in bytes of an
+    array of ``__u64`` with a bit for each page of the pageblock (the size is
+    the pageblock's pages / 8, rounded up to a multiple of 8). The kernel
+    sets bit ``i % 64`` of element ``i / 64`` if a claim of a run that has
+    page ``pfn + i`` fails because of that page (the kernel takes the page
+    for unmovable), and clears the bit otherwise. It sets every bit if no
+    part of the pageblock can be claimed: for the reasons that are about the
+    whole pageblock under ``EBUSY`` above.
+
+    This is for picking the runs to claim in a pageblock whose claim as a
+    whole failed with ``EBUSY``. The answer is a look at pages that nothing
+    holds still, with the test that a claim itself starts with: a claim of
+    a run whose bits are all clear can still fail (a page is pinned, or was
+    allocated since), and a page whose bit is set can be free a moment later.
+    In ``ZONE_MOVABLE``, that test takes every page for movable unless it is
+    reserved or a huge page of a hugetlb pool, so the answer there doesn't
+    show a page that is claimed or the kernel's own.
+
+    Errors: ``EINVAL`` if the frame number isn't a pageblock's first or the
+    size is wrong; ``ENXIO`` if the pageblock isn't all online memory of one
+    zone; ``EBUSY`` while memory is being hot-plugged or offlined;
+    ``ENOMEM``; ``EFAULT`` for a bad pointer.
 
 ``RAMCLAIM_IOC_RETIRE``
     Takes a pointer to a ``__u64`` that holds the page frame number of one
