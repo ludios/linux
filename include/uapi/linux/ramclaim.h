@@ -63,20 +63,27 @@ struct ramclaim_unmovable {
  * Finds the pages of a pageblock that a claim can't have now, for the
  * pageblock that the argument points to. The array has a bit for each page of
  * the pageblock: its size must be the pageblock's pages / 8, rounded up to a
- * multiple of 8. The kernel sets bit (i % 64) of element (i / 64) if a claim
- * of a run with page pfn + i fails because of that page, and clears the bit
- * if it doesn't. Every bit is set if no part of the pageblock can be claimed.
+ * multiple of 8. The kernel sets bit (i % 64) of element (i / 64) if it takes
+ * page pfn + i for one that it can't move, which fails every claim of a run
+ * with that page, and clears the bit if it doesn't. Every bit is set if a
+ * claim of any part of the pageblock fails for a reason that is about the
+ * whole pageblock (see RAMCLAIM_IOC_CLAIM in the documentation).
  *
- * This is for picking the runs to claim in a pageblock whose claim as a whole
- * failed with EBUSY. It is a look at pages that nothing holds still: a claim
- * of a run whose bits are all clear can still fail, as a whole, because a
- * page can't be moved now, or has changed hands since. In ZONE_MOVABLE, only
- * reserved pages and hugetlb pages get their bits set.
+ * This is for picking the runs to claim in a pageblock, right after a claim
+ * of the whole pageblock failed with EBUSY (that claim has made the CPUs
+ * flush their batches of pages, in which a page looks unmovable). It is a
+ * look at pages that nothing holds still, and it is the look that a claim
+ * starts with, not its outcome: a claim of a run whose bits are all clear
+ * still fails, as a whole, if a page of it turns out not to be movable (a
+ * pinned page, or in ZONE_MOVABLE any page that is in use and can't be
+ * moved), or has changed hands since.
  *
- * Fails with EINVAL if pfn isn't a pageblock's first page or bitmap_bytes is
- * wrong; with ENXIO if the pageblock isn't all online memory of one zone;
- * with EBUSY while memory is being hot-plugged or offlined; with ENOMEM if
- * memory is too short; with EFAULT if the array can't be written.
+ * Fails with EBADF if the file isn't open for writing; with EINVAL if pfn
+ * isn't a pageblock's first page, the pageblock has a frame number that the
+ * kernel can't hold, or bitmap_bytes is wrong; with ENXIO if the pageblock
+ * isn't all online memory of one zone; with EBUSY while memory is being
+ * hot-plugged or offlined; with EFAULT if the argument can't be read or the
+ * array can't be written.
  */
 #define RAMCLAIM_IOC_UNMOVABLE	_IOW(RAMCLAIM_IOC_MAGIC, 3, struct ramclaim_unmovable)
 
