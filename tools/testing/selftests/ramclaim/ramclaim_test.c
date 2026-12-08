@@ -83,6 +83,65 @@ static int claim_again(int device, uint64_t frame, uint64_t pages)
 	return result;
 }
 
+/* How many __u64 a bitmap with a bit for each page of a pageblock has. */
+static size_t bitmap_words(void)
+{
+	return (pageblock + 63) / 64;
+}
+
+/*
+ * Ask which pages of the pageblock that starts at @frame a claim can't have
+ * now: bit i of @unmovable, which has bitmap_words() elements, is for the
+ * page @frame + i. Returns 0, or the errno.
+ */
+static int unmovable_pages(int device, uint64_t frame, uint64_t *unmovable)
+{
+	struct ramclaim_unmovable arg = {
+		.pfn = frame,
+		.bitmap = (uintptr_t)unmovable,
+		.bitmap_bytes = bitmap_words() * sizeof(*unmovable),
+	};
+
+	return ioctl(device, RAMCLAIM_IOC_UNMOVABLE, &arg) ? errno : 0;
+}
+
+static int bit(const uint64_t *bitmap, uint64_t i)
+{
+	return bitmap[i / 64] >> (i % 64) & 1;
+}
+
+/* How many of the first @bits bits of @bitmap are set. */
+static uint64_t bits_set(const uint64_t *bitmap, uint64_t bits)
+{
+	uint64_t set = 0;
+
+	for (uint64_t i = 0; i < bits; i++)
+		set += bit(bitmap, i);
+	return set;
+}
+
+/* Whether @frame is in a ZONE_MOVABLE, as /proc/zoneinfo tells it. */
+static int in_movable_zone(uint64_t frame)
+{
+	FILE *zoneinfo = fopen("/proc/zoneinfo", "r");
+	unsigned long long spanned = 0, start;
+	char line[256], zone[32] = "";
+	int found = 0;
+
+	while (zoneinfo && fgets(line, sizeof(line), zoneinfo)) {
+		if (sscanf(line, "Node %*d, zone %31s", zone) == 1 ||
+		    sscanf(line, " spanned %llu", &spanned) == 1)
+			continue;
+		if (sscanf(line, " start_pfn: %llu", &start) == 1 &&
+		    !strcmp(zone, "Movable") && frame >= start &&
+		    frame < start + spanned)
+			found = 1;
+	}
+	if (zoneinfo)
+		fclose(zoneinfo);
+	return found;
+}
+
 /* Map the pageblock that starts at @frame; MAP_FAILED if that fails. */
 static unsigned char *map_pageblock(int device, uint64_t frame, int flags)
 {
@@ -347,6 +406,123 @@ TEST_F(ramclaim, a_part_of_a_pageblock_can_be_claimed)
 	EXPECT_TRUE(filled(page, 13));
 }
 
+/*
+ * A page that the kernel can't move fails only the claims of the runs that
+ * have it, and RAMCLAIM_IOC_UNMOVABLE finds it, except in ZONE_MOVABLE, where
+ * the kernel takes every page that isn't reserved or a hugetlb page for
+ * movable until it has tried to move it.
+ */
+TEST_F(ramclaim, a_claim_goes_around_a_page_that_cant_be_moved)
+{
+	uint64_t *unmovable = calloc(bitmap_words(), sizeof(*unmovable));
+	int other = open(DEVICE, O_RDWR | O_CLOEXEC);
+	int reader = open(DEVICE, O_RDONLY | O_CLOEXEC);
+	uint64_t frame, at, after;
+	unsigned char *page, *theirs, *low, *high;
+	int movable;
+
+	ASSERT_NE(NULL, unmovable);
+	ASSERT_LE(0, other);
+	ASSERT_LE(0, reader);
+	/* A pageblock that can be claimed as a whole, given back for the test. */
+	page = claim_under_own_page(self->device, 17, &frame);
+	ASSERT_NE(NULL, page);
+	REOPEN(self);
+	at = pageblock / 2 + 5;
+	after = pageblock - at - 1;
+	movable = in_movable_zone(frame);
+
+	/* A page that another file has claimed is one that can't be moved. */
+	ASSERT_EQ(0, claim_again(other, frame + at, 1));
+	theirs = mmap(NULL, page_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+		      other, (frame + at) * page_size);
+	ASSERT_NE(MAP_FAILED, theirs);
+	fill(theirs, 18);
+
+	EXPECT_EQ(EBUSY, claim(self->device, frame));
+	/* The question needs neither a claim nor a file open for writing. */
+	ASSERT_EQ(0, unmovable_pages(reader, frame, unmovable));
+	EXPECT_EQ(!movable, bit(unmovable, at));
+	EXPECT_LT(bits_set(unmovable, pageblock), pageblock);
+	EXPECT_EQ(EBUSY, claim_pages(self->device, frame + at - 1, 3));
+	EXPECT_EQ(EBUSY, claim_pages(self->device, frame + at, 1));
+
+	ASSERT_EQ(0, claim_again(self->device, frame, at));
+	ASSERT_EQ(0, claim_again(self->device, frame + at + 1, after));
+	low = mmap(NULL, at * page_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+		   self->device, frame * page_size);
+	ASSERT_NE(MAP_FAILED, low);
+	high = mmap(NULL, after * page_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+		    self->device, (frame + at + 1) * page_size);
+	ASSERT_NE(MAP_FAILED, high);
+	EXPECT_TRUE(all_zero(low, at * page_size));
+	EXPECT_TRUE(all_zero(high, after * page_size));
+	memset(low, 0xdd, at * page_size);
+	memset(high, 0xdd, after * page_size);
+	/* The other file's page isn't this file's to map. */
+	EXPECT_EQ(MAP_FAILED, map_pageblock(self->device, frame, MAP_SHARED));
+	EXPECT_EQ(ENXIO, errno);
+	EXPECT_TRUE(filled(theirs, 18));
+	EXPECT_TRUE(filled(page, 17));
+
+	/* Now every page of the pageblock is one that can't be moved. */
+	ASSERT_EQ(0, unmovable_pages(reader, frame, unmovable));
+	EXPECT_EQ(movable ? 0 : pageblock, bits_set(unmovable, pageblock));
+	close(reader);
+	close(other);
+	free(unmovable);
+}
+
+/* RAMCLAIM_IOC_UNMOVABLE checks what it is asked. */
+TEST_F(ramclaim, unmovable_pages_of_a_bad_pageblock_are_refused)
+{
+	uint64_t *unmovable = calloc(bitmap_words() + 1, sizeof(*unmovable));
+	struct ramclaim_unmovable arg;
+	uint64_t frame;
+
+	ASSERT_NE(NULL, unmovable);
+	ASSERT_NE(NULL, claim_under_own_page(self->device, 19, &frame));
+	REOPEN(self);
+	arg = (struct ramclaim_unmovable) {
+		.pfn = frame,
+		.bitmap = (uintptr_t)unmovable,
+		.bitmap_bytes = bitmap_words() * sizeof(*unmovable),
+	};
+	/* The kernel writes the array that it was told of, and nothing after. */
+	unmovable[bitmap_words()] = 0x5a5a5a5a5a5a5a5aULL;
+	ASSERT_EQ(0, ioctl(self->device, RAMCLAIM_IOC_UNMOVABLE, &arg));
+	EXPECT_EQ(0x5a5a5a5a5a5a5a5aULL, unmovable[bitmap_words()]);
+
+	arg.pfn = frame + 1;
+	EXPECT_EQ(-1, ioctl(self->device, RAMCLAIM_IOC_UNMOVABLE, &arg));
+	EXPECT_EQ(EINVAL, errno);
+	arg.pfn = -pageblock;
+	EXPECT_EQ(-1, ioctl(self->device, RAMCLAIM_IOC_UNMOVABLE, &arg));
+	EXPECT_EQ(EINVAL, errno);
+	/* A pageblock far above any RAM, and the one with frame 0. */
+	arg.pfn = 1ULL << 40;
+	EXPECT_EQ(-1, ioctl(self->device, RAMCLAIM_IOC_UNMOVABLE, &arg));
+	EXPECT_EQ(ENXIO, errno);
+	arg.pfn = 0;
+	EXPECT_EQ(-1, ioctl(self->device, RAMCLAIM_IOC_UNMOVABLE, &arg));
+	EXPECT_EQ(ENXIO, errno);
+
+	arg.pfn = frame;
+	arg.bitmap_bytes -= sizeof(*unmovable);
+	EXPECT_EQ(-1, ioctl(self->device, RAMCLAIM_IOC_UNMOVABLE, &arg));
+	EXPECT_EQ(EINVAL, errno);
+	arg.bitmap_bytes += 2 * sizeof(*unmovable);
+	EXPECT_EQ(-1, ioctl(self->device, RAMCLAIM_IOC_UNMOVABLE, &arg));
+	EXPECT_EQ(EINVAL, errno);
+	arg.bitmap_bytes -= sizeof(*unmovable);
+	arg.bitmap = 0;
+	EXPECT_EQ(-1, ioctl(self->device, RAMCLAIM_IOC_UNMOVABLE, &arg));
+	EXPECT_EQ(EFAULT, errno);
+	EXPECT_EQ(-1, ioctl(self->device, RAMCLAIM_IOC_UNMOVABLE, NULL));
+	EXPECT_EQ(EFAULT, errno);
+	free(unmovable);
+}
+
 TEST_F(ramclaim, only_claimed_frames_can_be_mapped_and_only_shared)
 {
 	uint64_t frame;
@@ -518,9 +694,11 @@ TEST_F(ramclaim, a_claim_leaves_hugetlb_pages_alone)
 	enum { HUGE = 2 << 20, PAGES = 4 };
 	char before[32] = "", wanted[32];
 	int pool = open("/proc/sys/vm/nr_hugepages", O_RDWR);
+	uint64_t *unmovable = calloc(bitmap_words(), sizeof(*unmovable));
 	unsigned char *pages = MAP_FAILED;
 	int length;
 
+	ASSERT_NE(NULL, unmovable);
 	if (pool < 0 || pread(pool, before, sizeof(before) - 1, 0) <= 0)
 		SKIP(return, "can't read /proc/sys/vm/nr_hugepages");
 	length = snprintf(wanted, sizeof(wanted), "%ld", atol(before) + PAGES);
@@ -535,6 +713,11 @@ TEST_F(ramclaim, a_claim_leaves_hugetlb_pages_alone)
 			frame = frame_of(pages + i * HUGE);
 			EXPECT_NE(0ULL, frame);
 			EXPECT_EQ(EBUSY, claim(self->device, pageblock_of(frame)));
+			/* No part of a pageblock with a huge page can be claimed. */
+			EXPECT_EQ(EBUSY, claim_pages(self->device, pageblock_of(frame), 1));
+			EXPECT_EQ(0, unmovable_pages(self->device, pageblock_of(frame),
+						     unmovable));
+			EXPECT_EQ(pageblock, bits_set(unmovable, pageblock));
 			/* The huge page didn't move. */
 			EXPECT_EQ(frame, frame_of(pages + i * HUGE));
 			EXPECT_TRUE(filled(pages + i * HUGE, 200 + i));
@@ -544,6 +727,7 @@ TEST_F(ramclaim, a_claim_leaves_hugetlb_pages_alone)
 	/* The pool as it was. */
 	pwrite(pool, before, strlen(before), 0);
 	close(pool);
+	free(unmovable);
 	if (pages == MAP_FAILED)
 		SKIP(return, "can't get huge pages of 2 MiB from a hugetlb pool");
 }
@@ -812,27 +996,66 @@ static int ram_ranges(uint64_t ranges[][2], int max)
 	return count;
 }
 
+/* A run of pages that a test claimed, mapped at @at. */
+struct mapped_run {
+	unsigned char *at;
+	uint64_t frame;
+	uint64_t pages;
+};
+
+/*
+ * Claim the run of @pages pages from @frame on, map it, check that it is
+ * zeroed, and write a pattern that tells each page's frame. Returns 0 and
+ * fills *@run, or returns the claim's errno; -1 if the mapping failed or the
+ * pages weren't zeroed.
+ */
+static int claim_and_fill(int device, uint64_t frame, uint64_t pages,
+			  struct mapped_run *run)
+{
+	int result = claim_pages(device, frame, pages);
+
+	if (result)
+		return result;
+	run->at = mmap(NULL, pages * page_size, PROT_READ | PROT_WRITE,
+		       MAP_SHARED, device, frame * page_size);
+	run->frame = frame;
+	run->pages = pages;
+	if (run->at == MAP_FAILED || !all_zero(run->at, pages * page_size))
+		return -1;
+	for (uint64_t page = 0; page < pages; page++)
+		fill(run->at + page * page_size, frame + page);
+	return 0;
+}
+
 /*
  * Claim every pageblock of RAM that can be claimed (of the first 16 GiB of
- * pageblocks, so that the test's time has a bound), 16 at a time, write to it
- * and read it back. Pages of our own (anonymous ones, and a file's) are among
- * what is moved out of the way, and must keep their contents.
+ * pageblocks, so that the test's time has a bound), and of every other
+ * pageblock the runs of pages between the pages that can't be moved; write to
+ * what was claimed and read it back, 16 pageblocks at a time. Pages of our
+ * own (anonymous ones, and a file's) are among what is moved out of the way,
+ * and must keep their contents.
  */
 TEST_F_TIMEOUT(ramclaim, a_sweep_of_ram_moves_pages_intact, 900)
 {
 	enum { CANARIES = 4096, WINDOW = 16, FILE_PAGES = 256, FILE_TAG = 5000, RANGES = 256 };
 	const unsigned long most = (16ULL << 30) / page_size / pageblock;
+	/* A pageblock has at most half as many runs as pages. */
+	const size_t room = WINDOW * (pageblock / 2 + 1);
+	struct mapped_run *held = calloc(room, sizeof(*held));
+	uint64_t *unmovable = calloc(bitmap_words(), sizeof(*unmovable));
 	static uint64_t ranges[RANGES][2];
 	static uint64_t canary_frames[CANARIES];
 	int count = ram_ranges(ranges, RANGES);
 	unsigned char *canaries, *file_pages = MAP_FAILED;
 	unsigned long tried = 0, claimed = 0, moved = 0;
 	unsigned long busy = 0, short_of_memory = 0, invalid = 0, odd = 0;
-	unsigned char *blocks[WINDOW];
-	uint64_t frames[WINDOW];
-	int held = 0;
+	unsigned long runs = 0, runs_claimed = 0, run_pages = 0, runs_odd = 0;
+	size_t holding = 0;
+	int in_window = 0;
 	int file = clean_file(FILE_TAG, FILE_PAGES);
 
+	ASSERT_NE(NULL, held);
+	ASSERT_NE(NULL, unmovable);
 	ASSERT_LT(0, count);
 	if (count == RANGES)
 		TH_LOG("only the first %d ranges of RAM are swept", RANGES);
@@ -852,16 +1075,17 @@ TEST_F_TIMEOUT(ramclaim, a_sweep_of_ram_moves_pages_intact, 900)
 			ASSERT_TRUE(filled(file_pages + i * page_size, FILE_TAG + i));
 	}
 
-	/* Read the window's pageblocks back, and free them. */
+	/* Read the window's runs back, and free them. */
 #define END_WINDOW() do {							\
-	for (int i = 0; i < held; i++) {					\
-		for (uint64_t page = 0; page < pageblock; page++)		\
-			ASSERT_TRUE(filled(blocks[i] + page * page_size,	\
-					   frames[i] + page));			\
-		ASSERT_EQ(0, munmap(blocks[i], pageblock * page_size));		\
+	for (size_t i = 0; i < holding; i++) {					\
+		for (uint64_t page = 0; page < held[i].pages; page++)		\
+			ASSERT_TRUE(filled(held[i].at + page * page_size,	\
+					   held[i].frame + page));		\
+		ASSERT_EQ(0, munmap(held[i].at, held[i].pages * page_size));	\
 	}									\
 	REOPEN(self);								\
-	held = 0;								\
+	holding = 0;								\
+	in_window = 0;								\
 } while (0)
 
 	for (int range = 0; range < count; range++) {
@@ -870,9 +1094,11 @@ TEST_F_TIMEOUT(ramclaim, a_sweep_of_ram_moves_pages_intact, 900)
 				 pageblock * pageblock;
 
 		for (; frame + pageblock <= end && tried < most; frame += pageblock) {
-			int result = claim(self->device, frame);
+			int result = claim_and_fill(self->device, frame, pageblock,
+						    &held[holding]);
 
 			tried++;
+			ASSERT_NE(-1, result);
 			if (result == EBUSY)
 				busy++;
 			else if (result == ENOMEM)
@@ -881,19 +1107,35 @@ TEST_F_TIMEOUT(ramclaim, a_sweep_of_ram_moves_pages_intact, 900)
 				invalid++;
 			else if (result)
 				odd++;
-			if (result)
-				continue;
-			claimed++;
-			blocks[held] = map_pageblock(self->device, frame,
-						     MAP_SHARED);
-			ASSERT_NE(MAP_FAILED, blocks[held]);
-			ASSERT_TRUE(all_zero(blocks[held],
-					     pageblock * page_size));
-			for (uint64_t page = 0; page < pageblock; page++)
-				fill(blocks[held] + page * page_size,
-				     frame + page);
-			frames[held] = frame;
-			if (++held == WINDOW)
+			else
+				claimed++, holding++;
+			/* The runs between the pages that can't be moved. */
+			if (result == EBUSY &&
+			    !unmovable_pages(self->device, frame, unmovable)) {
+				for (uint64_t first = 0; first < pageblock; first++) {
+					uint64_t length = 0;
+
+					while (first + length < pageblock &&
+					       !bit(unmovable, first + length))
+						length++;
+					/* The whole pageblock has just failed. */
+					if (length == pageblock)
+						break;
+					if (!length)
+						continue;
+					result = claim_and_fill(self->device,
+								frame + first, length,
+								&held[holding]);
+					ASSERT_NE(-1, result);
+					runs++;
+					if (!result)
+						runs_claimed++, run_pages += length, holding++;
+					else if (result != EBUSY && result != ENOMEM)
+						runs_odd++;
+					first += length;
+				}
+			}
+			if (++in_window == WINDOW)
 				END_WINDOW();
 		}
 	}
@@ -906,10 +1148,15 @@ TEST_F_TIMEOUT(ramclaim, a_sweep_of_ram_moves_pages_intact, 900)
 	}
 	for (int i = 0; file >= 0 && i < FILE_PAGES; i++)
 		ASSERT_TRUE(filled(file_pages + i * page_size, FILE_TAG + i));
-	TH_LOG("claimed %lu of %lu pageblocks (%lu EBUSY, %lu ENOMEM, %lu ENXIO, %lu other); %lu of %d anonymous pages of ours moved",
-	       claimed, tried, busy, short_of_memory, invalid, odd, moved, CANARIES);
+	TH_LOG("claimed %lu of %lu pageblocks (%lu EBUSY, %lu ENOMEM, %lu ENXIO, %lu other), and in the EBUSY ones %lu of %lu runs with %lu pages (%lu runs failed oddly); %lu of %d anonymous pages of ours moved",
+	       claimed, tried, busy, short_of_memory, invalid, odd,
+	       runs_claimed, runs, run_pages, runs_odd, moved, CANARIES);
 	EXPECT_EQ(0UL, odd);
+	EXPECT_EQ(0UL, runs_odd);
 	EXPECT_LT(0UL, claimed);
+	EXPECT_LT(0UL, runs_claimed);
+	free(unmovable);
+	free(held);
 }
 
 TEST_HARNESS_MAIN
