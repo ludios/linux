@@ -433,7 +433,7 @@ typedef unsigned int __bitwise acr_flags_t;
 #define ACR_FLAGS_NONE ((__force acr_flags_t)0) // ordinary allocation request
 #define ACR_FLAGS_CMA ((__force acr_flags_t)BIT(0)) // allocate for CMA
 #define ACR_FLAGS_MIGRATE_CLEAN ((__force acr_flags_t)BIT(1)) // don't drop clean folios
-#define ACR_FLAGS_NO_HUGETLB ((__force acr_flags_t)BIT(2)) // fail on hugetlb folios
+#define ACR_FLAGS_CLAIM ((__force acr_flags_t)BIT(2)) // take what can be had
 
 /* The below functions must be run on a range from a single zone. */
 extern int alloc_contig_range_noprof(unsigned long start, unsigned long end,

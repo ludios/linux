@@ -13,8 +13,9 @@ choose them, so that it gets through all of RAM.
 Without this device, a program can choose frames only a memory block at a time
 (128 MiB or more on x86-64), by offlining the block, and the kernel refuses to
 offline a block that holds a single page it can't move. A claim through this
-device is of one pageblock (2 MiB on most machines) or less, so one such page
-costs the tester one pageblock at most.
+device is of a run of pages inside one pageblock (2 MiB on most machines), and
+a page that the kernel can't move fails only the claims of the runs that have
+it, so the tester can claim the runs of pages around such a page.
 
 Opening the device takes ``CAP_SYS_ADMIN`` (in the initial user namespace);
 the device node is made with mode 0600. Whoever holds the open file
@@ -53,13 +54,11 @@ The ioctls and ``struct ramclaim_range`` are defined in ``<linux/ramclaim.h>``.
     ``EBUSY``
         The kernel can't empty the run now: a page of it can't be moved (it
         is the kernel's own, pinned, or claimed already); the pageblock is
-        part of a CMA area, or has a huge page of a hugetlb pool in it,
+        part of a CMA area or of the reserve for atomic allocations, or has,
+        anywhere in it, a reserved page or a huge page of a hugetlb pool,
         free or in use; something else is isolating the pageblock; or memory
-        is being hot-plugged or offlined. Outside ``ZONE_MOVABLE``, a page
-        anywhere in the pageblock that the kernel takes for unmovable (its
-        own, or claimed) fails the claim, also when the page is outside the
-        run: there, claiming a pageblock in parts gets no more of it than
-        claiming it whole.
+        is being hot-plugged or offlined. Other pages of the pageblock that
+        can't be moved don't fail the claim if they are outside the run.
     ``ENOMEM``
         Memory is too short: to move the contents to, or to record the
         claim.
@@ -69,7 +68,10 @@ The ioctls and ``struct ramclaim_range`` are defined in ``<linux/ramclaim.h>``.
     ``EFAULT``
         The pointer is bad.
 
-    A claim that fails may have moved some of the run's pages already.
+    A claim that fails may have moved some of the run's pages already. A
+    claim takes all of its run or nothing: one page that can't be moved fails
+    it, so a claimer that wants the rest of the run claims the pages before
+    and after that page.
 
 ``RAMCLAIM_IOC_RETIRE``
     Takes a pointer to a ``__u64`` that holds the page frame number of one
@@ -124,6 +126,13 @@ Notes
   free huge page to move to. Claims leave the huge pages of hugetlb pools
   alone: while the kernel empties a pageblock, a free huge page in it can't be
   handed out, which could fail a page fault of the pool's user.
+- Each claim that gets as far as moving pages makes every CPU flush its
+  batches of pages (``lru_cache_disable()``, with an expedited RCU grace
+  period), whatever the size of the run. A claimer that claims many short
+  runs pays that for each.
+- While the kernel empties a run, its whole pageblock is isolated: the
+  pageblock's free pages can't be allocated, and (with ``CONFIG_CMA``) a
+  long-term pin of a page in it migrates the page first.
 - A claim waits for pages that are locked or under writeback, so it can take
   as long as the I/O it waits for, and can't be killed meanwhile.
 - The kernel moves a claimed page's contents to a page of the same node if it
