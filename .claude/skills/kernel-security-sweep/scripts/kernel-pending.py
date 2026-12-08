@@ -91,7 +91,8 @@ MEMORY = re.compile(
     r"|\boutliv(?:e|es|ed|ing)\b[^.]{0,40}?\b(?:grace\s+period|lifetime|reference)"
     r"|\b(?:already|has\s+been|had\s+been|have\s+been)\s+freed\b|\bafter\s+(?:it|they)\s+(?:is|are|was|were)\s+freed\b"
     r"|\b(?:dangling|stale)\s+pointer"
-    r"|\b(?:unlink|free|delet|remov)\w*\b[^.]{0,80}?\bwithout\s+(?:holding\s+)?(?:its|the|their)\s+(?:\w+\s+)?(?:spin)?lock\b",
+    r"|(?<![\w-])(?:unlink(?:s|ed|ing)?|free(?:s|d|ing)?|delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing))\b[^.]{0,80}?"
+    r"\bwithout\s+(?:(?:holding|taking|acquiring|grabbing)\s+)?(?:its|the|their)\s+(?:\w+\s+)?(?:spin)?lock\b",
     re.IGNORECASE,
 )
 # Wordings that MEMORY must match; the commented ones come from fixes it once missed
@@ -105,18 +106,21 @@ MEMORY_EXAMPLES = (
     "and writes far outside the skb",  # ee36c9aa44ef
     "A reconfigure request can outlive close().",  # f50b32aa233d
     "unlinking and freeing tb2 from the original bhash2 bucket without holding its spinlock",  # 7c13d5d5afb4
+    "rfcomm_session_del() frees the session under rfcomm_mutex without taking the socket lock",  # 77bc0f253ff9
     "which corrupts skb_shared_info",
     "writes past the end of the filesystem's buffer",
     "the socket is used after it was freed",
     "leaving a dangling pointer",
 )
-# Wordings that MEMORY must not match: file I/O and lock scope
+# Wordings that MEMORY must not match: file I/O, lock scope, and words that only look like frees
 NOT_MEMORY_EXAMPLES = (
     "so the write past EOF extends the file",
     "written extents beyond i_disksize",
     "writes after the end of the file",
     "mmap_lock is held for write outside of mmu_lock",
     "fair-specific state must not outlive fair-class membership",
+    "freezes the queue without holding the lock",
+    "a lock-free list can be walked without holding the lock",
 )
 assert all(MEMORY.search(example) for example in MEMORY_EXAMPLES), "MEMORY misses an example"
 assert not any(MEMORY.search(example) for example in NOT_MEMORY_EXAMPLES), "MEMORY matches a non-example"
