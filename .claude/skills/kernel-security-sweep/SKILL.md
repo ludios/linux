@@ -162,6 +162,14 @@ reverted it.
   a mainline commit that applies, or the patch file from stable-queue
   (`git -C ~/cloned/stable-queue show origin/master:queue-6.18/<name>.patch`, or
   `releases/6.18.N/<name>.patch` for a release that the fork isn't on yet).
+  A version whose context differs from mainline's can still rely on a lock that 6.18
+  lacks: stable-queue's 6.18 version of 8e324d767bdc (at stable-queue ac7ae9913631)
+  changed mainline's lines, but took `timer->lock`, with interrupts on, outside 6.18's
+  `slave_active_lock`, because mainline's callers held the `timeri_lock` of
+  100407f548ca, which 6.18 lacked. Before taking any fix, compare the locks held on
+  entry to the changed functions, and those they take, with mainline's at the fix's
+  parent. One that fails this needs a prerequisite or a hand backport: see the user's
+  preference about those in nixpkgs's `ai-notes/Security sweep lessons.md`.
 - Compile the touched directories with prime's configuration (AGENTS.md, "Before
   committing"): a clean apply can still use a helper that 6.18 lacks.
 - Commit it in the form that "This fork" gives (upstream's author, date and message, a
