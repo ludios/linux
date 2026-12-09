@@ -410,6 +410,8 @@ static int cifs_prepare_read(struct netfs_io_subrequest *subreq)
 	struct cifs_io_request *req = container_of(subreq->rreq, struct cifs_io_request, rreq);
 	struct TCP_Server_Info *server;
 	struct cifs_sb_info *cifs_sb = CIFS_SB(rreq->inode->i_sb);
+	bool unbuffered = rreq->origin == NETFS_UNBUFFERED_READ ||
+			  rreq->origin == NETFS_DIO_READ;
 	bool reprepared = rdata->have_xid;
 	size_t size;
 	int rc = 0;
@@ -431,7 +433,13 @@ static int cifs_prepare_read(struct netfs_io_subrequest *subreq)
 				     tlink_tcon(req->cfile->tlink));
 
 	if (req->cfile->invalidHandle) {
-		rc = cifs_reopen_file_retry(req->cfile, true, rdata);
+		/*
+		 * A read into the pagecache is prepared with the folios that it
+		 * fills locked, and one that prepares a synchronous write is
+		 * prepared with the inode's wb_lock held.  A flush of the inode
+		 * needs wb_lock, and the lock of every dirty folio.
+		 */
+		rc = cifs_reopen_file_retry(req->cfile, unbuffered, rdata);
 		if (rc)
 			return rc;
 	}
