@@ -74,7 +74,7 @@ REACH = re.compile(
     r"|malicious (peer|server|client|guest|host|device|usb|image|user|userspace|process|application)",
     re.IGNORECASE,
 )
-# A form of the verb "write", for MEMORY's netdev wordings
+# A form of the verb "write", for MEMORY's wordings about writes
 WRITE = r"\b(?:writ(?:e|es|ing|ten)|wrote)\b"
 # What follows "past" or "beyond" in fs/'s wording for ordinary file I/O, not a memory write
 FILE_OFFSET = r"(?:EOF|end\s+of\s+(?:the\s+)?file|i_(?:disk)?size|isize)\b"
@@ -118,6 +118,7 @@ MEMORY_EXAMPLES = (
     "can see stale TLBs",
     "stale entries in the TLB",
     "a TLB flush is missing",
+    "because of a missing TLB flush",
 )
 # Wordings that MEMORY must not match: file I/O, lock scope, and words that only look like frees
 NOT_MEMORY_EXAMPLES = (
