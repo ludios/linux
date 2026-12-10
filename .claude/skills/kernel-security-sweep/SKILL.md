@@ -119,6 +119,16 @@ Take only what is all of:
 
 Read the FAIL entries too: one can fail only on context (mainline's `skb_valid_dst()`
 where 6.18 says `skb_dst()`).
+A missed or late TLB flush counts when something relies on the stale entries being gone
+before the flush that does come: the page, or a page-table page, is freed or goes to
+another owner; the page becomes shared with another owner (fork's copy-on-write, a KSM
+merge); a TLB tag (PCID, ASID) is reused; or another party relies on the revocation (a
+memfd seal, userfaultfd write protection). So find every flush that still happens, and
+what can happen to the page before it. For unmaps with a deferred flush (`rg
+TTU_BATCH_FLUSH mm/`), reclaim flushes its batch before it frees a folio, but
+migrate_pages_batch() frees a folio whose other references are gone inside its unmap
+loop, before its flush. Stale writable entries that only outlive a writeback are data
+loss (lost mmap writes), not memory corruption.
 Skip DoS-only bugs (memory leaks, livelocks, a NULL deref with no further effect), crafted
 images of filesystems a user namespace can't mount (only root or the active desktop
 session via udisks can), USB devices, behaviour changes (tun ownerless attach), and

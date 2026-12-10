@@ -81,7 +81,7 @@ FILE_OFFSET = r"(?:EOF|end\s+of\s+(?:the\s+)?file|i_(?:disk)?size|isize)\b"
 MEMORY = re.compile(
     r"use[- ]after[- ]free|\buaf\b|out[- ]of[- ]bounds|\boob\b|slab-out|double[- ]free|overflow|overwrit"
     r"|underflow|overrun|memory corruption|type confusion"
-    # Wordings that netdev fixes use instead; MEMORY_EXAMPLES has one of each
+    # Wordings that fixes use instead; MEMORY_EXAMPLES has one of each
     rf"|{WRITE}[^.]{{0,60}}?\b(?:past|beyond)\b(?!\s+(?:the\s+)?{FILE_OFFSET})"
     rf"|{WRITE}[^.]{{0,60}}?\boutside\b(?!\s+(?:of\s+)?(?:the\s+)?\w*lock\b)"
     rf"|{WRITE}[^.]{{0,60}}?\bafter\s+the\s+(?:end|data)\b(?!\s+of\s+(?:the\s+)?file\b)"
@@ -91,6 +91,8 @@ MEMORY = re.compile(
     r"|\boutliv(?:e|es|ed|ing)\b[^.]{0,40}?\b(?:grace\s+period|lifetime|reference)"
     r"|\b(?:already|has\s+been|had\s+been|have\s+been)\s+freed\b|\bafter\s+(?:it|they)\s+(?:is|are|was|were)\s+freed\b"
     r"|\b(?:dangling|stale)\s+pointer"
+    r"|\bstale\s+(?:[\w-]+\s+){0,2}[di]?TLBs?\b|\bstale\s+(?:entr(?:y|ies)|translations?)\s+in\s+the\s+TLB\b"
+    r"|\bmiss(?:ing|ed)\s+(?:a\s+)?TLB\s+(?:flush|invalidation|shootdown)|\bTLB\s+flush\s+is\s+missing\b"
     r"|(?<![\w-])(?:unlink(?:s|ed|ing)?|free(?:s|d|ing)?|delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing))\b[^.]{0,80}?"
     r"\bwithout\s+(?:(?:holding|taking|acquiring|grabbing)\s+)?(?:its|the|their)\s+(?:\w+\s+)?(?:spin)?lock\b",
     re.IGNORECASE,
@@ -111,6 +113,11 @@ MEMORY_EXAMPLES = (
     "writes past the end of the filesystem's buffer",
     "the socket is used after it was freed",
     "leaving a dangling pointer",
+    "skip the flush and leave stale writable TLB entries behind",  # 40e0fcedf9c3
+    "leaving stale read-only TLB entries on other CPUs",
+    "can see stale TLBs",
+    "stale entries in the TLB",
+    "a TLB flush is missing",
 )
 # Wordings that MEMORY must not match: file I/O, lock scope, and words that only look like frees
 NOT_MEMORY_EXAMPLES = (
@@ -129,6 +136,7 @@ CORE = re.compile(
     r"|mptcp|vmw_vsock|openvswitch|ethtool|key|can|l2tp|tipc|rxrpc|smc|bluetooth)/|include/(net|linux)/"
     r"|fs/[^/]+\.c$|fs/(btrfs|overlayfs|fuse|proc|notify|kernfs|ext4|xfs|nfs|smb/client|ntfs3)/"
     r"|mm/|kernel/|io_uring/|ipc/|security/|lib/|block/|crypto/|virt/kvm/|arch/x86/kvm/"
+    r"|arch/x86/mm/|arch/x86/include/asm/tlb|include/asm-generic/tlb\.h$"
     r"|drivers/net/(tun|veth|macvlan|ipvlan|macsec|vxlan|geneve|wireguard|bonding|team|vrf|netkit)"
     r"|drivers/(vhost|block/loop)|drivers/gpu/drm/(amd/amdgpu|ttm|scheduler)/|drivers/dma-buf/)"
 )
