@@ -101,8 +101,8 @@ keeps only what the release lacks (AGENTS.md's steps for the move say how).
 
 Take only what is all of:
 - memory corruption or a permission bypass that an ordinary user reaches, directly or in
-  an unprivileged user namespace (enabled on our machines, and Nix builds have them), or
-  that comes from the network;
+  an unprivileged user namespace (the deployment facts say whether the machines allow
+  them), or that comes from the network;
 - in code our kernels build and use: `zcat /proc/config.gz` says what they build, and
   the deployment facts say what the machines run, load and mount, and who can reach
   perf, BPF, the GPU, KVM, Bluetooth and the modules; for the SMB client, see "SMB
@@ -142,8 +142,8 @@ xattrs), so a fix that needs them counts only for an overlay that root mounts wi
 if a user can do the writes it needs there; NixOS's /etc overlay has
 `redirect_dir=on,metacopy=on`, but users can't write to /etc.
 
-**SMB client fixes.** The user mounts SMB shares (see the deployment facts), and
-kernel-pending.py's regexes miss most fixes to the client, so run it with `--all-in
+**SMB client fixes.** kernel-pending.py's regexes miss most fixes to the client, so
+where the machines mount SMB shares (see the deployment facts), run it with `--all-in
 fs/smb/client/ --all-in fs/smb/common/ --all-in fs/netfs/` (cifs uses netfslib for its
 file I/O). For these fixes, the first criterion above also counts a disclosure: the
 client copying kernel memory into what it sends to the server or returns to a user.
