@@ -1297,6 +1297,9 @@ cifs_readv_receive(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 		if (length < 0)
 			return length;
 		server->total_read += length;
+		/* the signature covers the junk too */
+		rdata->iov[1].iov_len =
+			server->total_read - HEADER_PREAMBLE_SIZE(server);
 	}
 
 	/* how much data is in the response? */
