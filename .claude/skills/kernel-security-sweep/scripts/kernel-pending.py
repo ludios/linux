@@ -92,7 +92,7 @@ MEMORY = re.compile(
     rf"|{WRITE}[^.]{{0,60}}?\boutside\b(?!\s+(?:of\s+)?(?:the\s+)?\w*lock\b)"
     rf"|{WRITE}[^.]{{0,60}}?\bafter\s+the\s+(?:end|data)\b(?!\s+of\s+(?:the\s+)?file\b)"
     rf"|{WRITE}\s+(?:in)?to\s+(?:the\s+)?skb_shared_info|\bcorrupt(?:s|ed|ing)?\s+(?:the\s+)?skb_shared_info"
-    r"|\bno\s+longer\s+(?:holds?|holding|has)\s+a\s+reference"
+    r"|\bno\s+longer\s+(?:holds?|holding|has)\s+a\s+reference|\bno\s+longer\s+owns?\b"
     r"|\b(?:can|could|may|might|would|will)\s+(?:then\s+|still\s+)?outlive\b"
     r"|\boutliv(?:e|es|ed|ing)\b[^.]{0,40}?\b(?:grace\s+period|lifetime|reference)"
     r"|\b(?:already|has\s+been|had\s+been|have\s+been)\s+freed\b|\bafter\s+(?:it|they)\s+(?:is|are|was|were)\s+freed\b"
@@ -106,6 +106,7 @@ MEMORY = re.compile(
 # Wordings that MEMORY must match; the commented ones come from fixes it once missed
 MEMORY_EXAMPLES = (
     "access memory the skb no longer holds a reference on",  # 98d949a15ff9
+    "the loop then uses segments it no longer owns",  # a5b9826329a6
     "can then write into skb_shared_info",  # 511582022bfd
     "which can then outlive its RCU grace period",  # 5636e6732056
     "can write IPv6 addresses beyond its linear part",  # 22b7cb932c6a
