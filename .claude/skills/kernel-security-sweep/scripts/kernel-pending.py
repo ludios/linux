@@ -58,6 +58,7 @@ Usage: python3 -I kernel-pending.py [--rev REV] [--release vX.Y.N] [--base vX.Y]
 
 
 import argparse
+import collections
 import functools
 import os
 import re
@@ -256,31 +257,33 @@ def backported_upstream(repo, revs):
 
 
 def changed_lines(repo, commits):
-    """Return the set of lines with which COMMITS change files, without context or line numbers.
+    """Return what COMMITS change, without context or line numbers.
 
-    The set holds each file's diff header but its `index` line (whose blob ids depend on the
-    context), the function heading of each hunk of a diff without context (the function that a
-    change is in), and the lines that the hunks add and remove.  So two versions of a fix that
-    differ only in context or line numbers give the same set, and so do a fix in one commit and
-    the same fix split across two; one that adds the same line in another function doesn't.
-    Two different changes to one binary file give the same set.
+    That is the set of each file's diff header lines but its `index` line (whose blob ids
+    depend on the context), and a count of each line that the hunks add and remove, keyed by
+    its file and by the function heading of its hunk in a diff without context.  So two
+    versions of a fix that differ only in context or line numbers give the same, and so do a
+    fix in one commit and the same fix split across two (unless the second changes what the
+    first added).  A line changed once more, or in another file or function, makes a
+    difference, and so does the same fix taken twice.  Two different changes to one binary
+    file give the same.
     """
-    lines = set()
+    headers = set()
+    changes = collections.Counter()
     for commit in commits:
-        in_hunk = False
+        diff = heading = None
         show = git(repo, "show", "--format=", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", commit, text=False)
         for line in show.split(b"\n"):  # bytes: line endings and undecodable bytes count too
             if line.startswith(b"diff "):
-                in_hunk = False
+                diff, heading = line, None
             elif line.startswith(b"@@"):
-                in_hunk = True
-                line = b"@@" + line.split(b"@@", 2)[-1]
-            elif in_hunk and not line.startswith((b"+", b"-", b"\\")):
-                continue
-            elif not in_hunk and line.startswith(b"index "):
-                continue
-            lines.add(line)
-    return lines
+                heading = line.split(b"@@", 2)[-1]
+            elif heading is None:
+                if not line.startswith(b"index "):
+                    headers.add(line)
+            elif line.startswith((b"+", b"-", b"\\")):
+                changes[diff, heading, line] += 1
+    return headers, changes
 
 
 def fetch_queue(queue, ref):
