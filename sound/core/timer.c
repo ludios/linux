@@ -607,12 +607,13 @@ static int snd_timer_start1(struct snd_timer_instance *timeri,
 
 /*
  * start/continue a slave timer;
- * called with timer->lock held when the slave is linked to a master
+ * called with slave_active_lock held, and with timer->lock held when the
+ * slave is linked to a master
  */
 static int __snd_timer_start_slave(struct snd_timer_instance *timeri,
 				   bool start)
 {
-	guard(spinlock_irqsave)(&slave_active_lock);
+	lockdep_assert_held(&slave_active_lock);
 	if (timeri->flags & SNDRV_TIMER_IFLG_DEAD)
 		return -EINVAL;
 	if (timeri->flags & SNDRV_TIMER_IFLG_RUNNING)
@@ -633,15 +634,18 @@ static int __snd_timer_start_slave(struct snd_timer_instance *timeri,
  * The flags of a slave linked to a master are updated also from the timer
  * interrupt (SNDRV_TIMER_IFLG_CALLBACK in snd_timer_process_callbacks())
  * under timer->lock.  Change them only under the same lock, otherwise one
- * of the two read-modify-write updates may get lost.  The caller holds
- * timeri_lock, hence timeri->timer can't change here; an unlinked slave is
- * not reachable from any timer and needs no further protection.
+ * of the two read-modify-write updates may get lost.  slave_active_lock,
+ * taken first as in check_matching_master_slave() and remove_slave_links(),
+ * keeps timeri->timer from changing here; an unlinked slave is not
+ * reachable from any timer and needs no further protection.
  */
 static int snd_timer_start_slave(struct snd_timer_instance *timeri,
 				 bool start)
 {
-	struct snd_timer *timer = timeri->timer;
+	struct snd_timer *timer;
 
+	guard(spinlock_irqsave)(&slave_active_lock);
+	timer = timeri->timer;
 	if (!timer)
 		return __snd_timer_start_slave(timeri, start);
 	guard(spinlock)(&timer->lock);
@@ -692,13 +696,14 @@ static int snd_timer_stop1(struct snd_timer_instance *timeri, bool stop)
 
 /*
  * stop/pause a slave timer;
- * called with timer->lock held when the slave is linked to a master
+ * called with slave_active_lock held, and with timer->lock held when the
+ * slave is linked to a master
  */
 static int __snd_timer_stop_slave(struct snd_timer_instance *timeri, bool stop)
 {
 	bool running;
 
-	guard(spinlock_irqsave)(&slave_active_lock);
+	lockdep_assert_held(&slave_active_lock);
 	running = timeri->flags & SNDRV_TIMER_IFLG_RUNNING;
 	timeri->flags &= ~SNDRV_TIMER_IFLG_RUNNING;
 	if (timeri->timer) {
@@ -714,8 +719,10 @@ static int __snd_timer_stop_slave(struct snd_timer_instance *timeri, bool stop)
 /* stop/pause a slave timer; see snd_timer_start_slave() for the locking */
 static int snd_timer_stop_slave(struct snd_timer_instance *timeri, bool stop)
 {
-	struct snd_timer *timer = timeri->timer;
+	struct snd_timer *timer;
 
+	guard(spinlock_irqsave)(&slave_active_lock);
+	timer = timeri->timer;
 	if (!timer)
 		return __snd_timer_stop_slave(timeri, stop);
 	guard(spinlock)(&timer->lock);
