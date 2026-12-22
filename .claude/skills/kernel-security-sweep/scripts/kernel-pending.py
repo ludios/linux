@@ -497,8 +497,8 @@ def main():
     fork_base = "v" + makefile_version(git(repo, "show", f"{rev}:Makefile"), f"{repo} at {args.rev}")
     stable_tag = args.release or fork_base
     series_tag = stable_tag.rsplit(".", 1)[0]
-    if series_tag == fork_base.rsplit(".", 1)[0] and int(stable_tag.rsplit(".", 1)[1]) < int(fork_base.rsplit(".", 1)[1]):
-        ap.error(f"--release {stable_tag} is older than {fork_base}, which {args.rev} is based on")
+    if [int(n) for n in stable_tag[1:].split(".")] < [int(n) for n in fork_base[1:].split(".")]:
+        ap.error(f"--release {stable_tag} is older than {fork_base}, which {args.rev} is based on: is --rev right?")
     for tag in dict.fromkeys((fork_base, stable_tag, series_tag)):
         need(repo, f"refs/tags/{tag}", f"git fetch stable tag {tag}")
     base = args.base or second_newest_release_tag(repo)
