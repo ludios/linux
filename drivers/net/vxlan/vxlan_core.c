@@ -3904,7 +3904,7 @@ static void vxlan_config_apply(struct net_device *dev,
 {
 	struct vxlan_dev *vxlan = netdev_priv(dev);
 	struct vxlan_rdst *dst = &vxlan->default_dst;
-	unsigned short needed_headroom = ETH_HLEN;
+	unsigned int needed_headroom = ETH_HLEN;
 	int max_mtu = ETH_MAX_MTU;
 	u32 flags = conf->flags;
 
@@ -3948,7 +3948,7 @@ static void vxlan_config_apply(struct net_device *dev,
 	if (flags & VXLAN_F_COLLECT_METADATA)
 		flags |= VXLAN_F_IPV6;
 	needed_headroom += vxlan_headroom(flags);
-	dev->needed_headroom = needed_headroom;
+	dev->needed_headroom = ip_tunnel_limit_headroom(needed_headroom);
 
 	memcpy(&vxlan->cfg, conf, sizeof(*conf));
 }
