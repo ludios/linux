@@ -34,12 +34,10 @@ The script is `scripts/kernel-pending.py` next to this file
 ## Sweeping `prime`
 
 `prime` is the fork for 6.18, and is what the machines run while nixpkgs's `linux_6_18`
-is their kernel. A sweep of the kernel then covers it too, or first. The steps are the
-same, with `prime` for `prime-7.3`, v6.18.N for v7.3.N, `queue-6.18/` for `queue-7.3/`
-and `linux_6_18` for `linux_7_3`: give the script `--rev prime` (it finds the release
-from that commit's Makefile), and make the commits in a `git clone --shared` copy if this
-checkout is on `prime-7.3`. A fix that both branches lack needs a commit
-on each, and each one's own look at whether the bug is there.
+is their kernel. A sweep of the kernel then covers it too, or first. Follow its own copy of
+this skill (`git show prime:.claude/skills/kernel-security-sweep/SKILL.md`); if you run
+this branch's script for it, pass `--rev prime`. A fix that both branches lack needs a commit on each, and
+each one's own look at whether the bug is there.
 
 ## 1. Orient
 
@@ -199,7 +197,7 @@ reverted it.
   entry to the changed functions, and those they take, with mainline's at the fix's
   parent. One that fails this needs a prerequisite or a hand backport: see the user's
   preference about those in nixpkgs's `ai-notes/Security sweep lessons.md`.
-- Compile the touched directories with prime's configuration (AGENTS.md, "Before
+- Compile the touched directories with `linux_7_3`'s configuration (AGENTS.md, "Before
   committing"): a clean apply can still use a helper that 7.3 lacks.
 - Commit it in the form that "This fork" gives (upstream's author, date and message, a
   `commit <sha> upstream.` line after the subject, a `[ Backport to 7.3: ... ]` note for
