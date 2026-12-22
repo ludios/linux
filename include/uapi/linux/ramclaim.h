@@ -76,7 +76,8 @@ struct ramclaim_unmovable {
  * starts with, not its outcome: a claim of a run whose bits are all clear
  * still fails, as a whole, if a page of it turns out not to be movable (a
  * pinned page, or in ZONE_MOVABLE any page that is in use and can't be
- * moved), or has changed hands since.
+ * moved), or has changed hands since, or if the run starts partway into a
+ * large folio (see RAMCLAIM_IOC_CLAIM in the documentation).
  *
  * Fails with EBADF if the file isn't open for writing; with EINVAL if pfn
  * isn't a pageblock's first page, the pageblock has a frame number that the

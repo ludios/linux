@@ -53,12 +53,13 @@ The ioctls and their structures are defined in ``<linux/ramclaim.h>``.
         a hole in it can give ``EBUSY`` instead.)
     ``EBUSY``
         The kernel can't empty the run now: a page of it can't be moved (it
-        is the kernel's own, pinned, or claimed already); the pageblock is
-        part of a CMA area or of the reserve for atomic allocations, or has,
-        anywhere in it, a reserved page or a huge page of a hugetlb pool,
-        free or in use; something else is isolating the pageblock; or memory
-        is being hot-plugged or offlined. Other pages of the pageblock that
-        can't be moved don't fail the claim if they are outside the run.
+        is the kernel's own, pinned, or claimed already); the run starts
+        partway into a large folio (see below); the pageblock is part of a
+        CMA area or of the reserve for atomic allocations, or has, anywhere
+        in it, a reserved page or a huge page of a hugetlb pool, free or in
+        use; something else is isolating the pageblock; or memory is being
+        hot-plugged or offlined. Other pages of the pageblock that can't be
+        moved don't fail the claim if they are outside the run.
     ``ENOMEM``
         Memory is too short: to move the contents to, or to record the
         claim.
@@ -71,8 +72,15 @@ The ioctls and their structures are defined in ``<linux/ramclaim.h>``.
     A claim that fails may have moved some of the run's pages already. A
     claim takes all of its run or nothing: one page that can't be moved fails
     it, so a claimer that wants the rest of the run claims the pages before
-    and after that page. A large folio (a transparent huge page, say) with
-    pages in the run is moved whole, with its pages outside the run.
+    and after that page.
+
+    If the run has the first page of a large folio (a transparent huge page,
+    say), the claim moves all of the folio's pages, also those outside the
+    run. If the run starts partway into a large folio, the claim fails with
+    ``EBUSY``, though the folio could be moved: the kernel looks for what to
+    move from the run's first page on, and it finds a large folio only by the
+    folio's first page. Start such a run at or before the folio's first page,
+    or after its last.
 
 ``RAMCLAIM_IOC_UNMOVABLE``
     Takes a pointer to a ``struct ramclaim_unmovable``: the page frame number
@@ -92,12 +100,14 @@ The ioctls and their structures are defined in ``<linux/ramclaim.h>``.
     this ioctl doesn't. The answer is a look at pages that nothing holds
     still, and it is the look that a claim starts with, not its outcome: a
     claim of a run whose bits are all clear can still fail (a page is pinned,
-    or was allocated since), and a page whose bit is set can be free a
-    moment later. In ``ZONE_MOVABLE``, the kernel takes every page that is in
-    use for movable until it has tried to move it, so the answer there
-    doesn't show a page that is claimed or the kernel's own. A set bit can
-    also be a free page in a CPU's list of free pages, which a claim could
-    have got.
+    or was allocated since, or the run starts partway into a large folio),
+    and a page whose bit is set can be free a moment later. A run that starts
+    at the pageblock's first page or right after a page whose bit is set
+    doesn't start partway into a large folio, unless the pages have changed
+    since. In ``ZONE_MOVABLE``, the kernel takes every page that is in use
+    for movable until it has tried to move it, so the answer there doesn't
+    show a page that is claimed or the kernel's own. A set bit can also be a
+    free page in a CPU's list of free pages, which a claim could have got.
 
     Errors: ``EBADF`` if the file isn't open for writing; ``EINVAL`` if the
     frame number isn't a pageblock's first, the pageblock has a frame number
