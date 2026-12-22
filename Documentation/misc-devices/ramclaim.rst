@@ -72,15 +72,18 @@ The ioctls and their structures are defined in ``<linux/ramclaim.h>``.
     A claim that fails may have moved some of the run's pages already. A
     claim takes all of its run or nothing: one page that can't be moved fails
     it, so a claimer that wants the rest of the run claims the pages before
-    and after that page.
+    and after that page, or before and after the whole large folio that the
+    page is part of.
 
-    If the run has the first page of a large folio (a transparent huge page,
-    say), the claim moves all of the folio's pages, also those outside the
-    run. If the run starts partway into a large folio, the claim fails with
-    ``EBUSY``, though the folio could be moved: the kernel looks for what to
-    move from the run's first page on, and it finds a large folio only by the
-    folio's first page. Start such a run at or before the folio's first page,
-    or after its last.
+    The kernel moves a large folio (a transparent huge page, say) as a whole,
+    with its pages outside the run, and only if the folio's first page is in
+    the run. If the run starts partway into a large folio, the claim fails
+    with ``EBUSY``, though the folio could be moved: the kernel looks for what
+    to move from the run's first page on, and it finds a large folio only by
+    the folio's first page. Start such a run at or before the folio's first
+    page, or after its last. (``COMPOUND_HEAD`` and ``COMPOUND_TAIL`` in
+    ``/proc/kpageflags`` tell a folio's first page from its later ones; see
+    Documentation/admin-guide/mm/pagemap.rst.)
 
 ``RAMCLAIM_IOC_UNMOVABLE``
     Takes a pointer to a ``struct ramclaim_unmovable``: the page frame number
@@ -101,13 +104,15 @@ The ioctls and their structures are defined in ``<linux/ramclaim.h>``.
     still, and it is the look that a claim starts with, not its outcome: a
     claim of a run whose bits are all clear can still fail (a page is pinned,
     or was allocated since, or the run starts partway into a large folio),
-    and a page whose bit is set can be free a moment later. A run that starts
-    at the pageblock's first page or right after a page whose bit is set
-    doesn't start partway into a large folio, unless the pages have changed
-    since. In ``ZONE_MOVABLE``, the kernel takes every page that is in use
-    for movable until it has tried to move it, so the answer there doesn't
-    show a page that is claimed or the kernel's own. A set bit can also be a
-    free page in a CPU's list of free pages, which a claim could have got.
+    and a page whose bit is set can be free a moment later. A run of clear
+    bits that starts at the pageblock's first page or right after a set bit
+    doesn't start partway into a large folio, unless the pages changed during
+    the look or since, or the kernel was built with pageblocks smaller than
+    its large folios (``CONFIG_PAGE_BLOCK_MAX_ORDER``). In ``ZONE_MOVABLE``,
+    the kernel takes every page that is in use for movable until it has tried
+    to move it, so the answer there doesn't show a page that is claimed or
+    the kernel's own. A set bit can also be a free page in a CPU's list of
+    free pages, which a claim could have got.
 
     Errors: ``EBADF`` if the file isn't open for writing; ``EINVAL`` if the
     frame number isn't a pageblock's first, the pageblock has a frame number

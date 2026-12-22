@@ -33,8 +33,9 @@ struct ramclaim_range {
  * Fails with EBADF if the file isn't open for writing; with
  * EINVAL if the run is empty or isn't inside one pageblock; with
  * ENXIO if the pageblock isn't all online memory of one zone; with EBUSY if
- * the kernel can't empty the run now (see the documentation for the reasons);
- * with ENOMEM if memory is too short; with EINTR if a fatal signal arrived.
+ * the kernel can't empty the run now, or if the run starts partway into a
+ * large folio (see the documentation for all the reasons); with ENOMEM if
+ * memory is too short; with EINTR if a fatal signal arrived.
  * A claim that fails may have moved some of the run's pages already.
  */
 #define RAMCLAIM_IOC_CLAIM	_IOW(RAMCLAIM_IOC_MAGIC, 1, struct ramclaim_range)
