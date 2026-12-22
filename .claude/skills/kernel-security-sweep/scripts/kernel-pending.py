@@ -158,11 +158,12 @@ UPSTREAM_REF = re.compile(
 # ...and a stable revert says "This reverts commit <stable sha> which is commit <upstream sha>
 # upstream" (often wrapped), a backported mainline revert "This reverts commit <upstream sha>"
 # (sometimes abbreviated) next to its own "commit <sha> upstream" line; both also come as
-# "Revert commit <sha>" (9d275d40b6ec and 5c4b190040bd in 6.18.y)
+# "Revert commit <sha>" (9d275d40b6ec and 5c4b190040bd in 6.18.y) or "Effectively revert commit
+# <sha>" (5dac2bb6b171 in 7.3.y) at the start of a line, unlike "we can't simply revert commit <sha>"
 STABLE_REVERT = re.compile(
-    r"(?:This\s+reverts|Revert)\s+commit\s+([0-9a-f]{12,40})"
+    r"(?:\bThis\s+reverts|^Revert|^Effectively\s+revert)\s+commit\s+([0-9a-f]{12,40})"
     r"(?:\s*,?\s*which\s+is\s+commit\s+([0-9a-f]{40})\s+upstream)?",
-    re.IGNORECASE)
+    re.MULTILINE)
 # A stable-queue patch header names the upstream commits it backports on lines of their own
 QUEUE_BACKPORT = re.compile(
     r"^(?:commit ([0-9a-f]{40}) upstream\.?|\[ *Upstream commit ([0-9a-f]{40}) *\]"
@@ -173,7 +174,7 @@ QUEUE_BACKPORT = re.compile(
 QUEUE_REVERT = re.compile(
     r"which\s+is\s+commit\s+([0-9a-f]{40})\s+upstream|(?:This\s+reverts|Revert)\s+commit\s+([0-9a-f]{12,40})",
     re.IGNORECASE)
-FOLLOWS = re.compile(r"^(?:Fixes: *|This reverts commit )([0-9a-f]{12,40})", re.MULTILINE)
+FOLLOWS = re.compile(r"^(?:Fixes: *|This reverts commit |Revert commit )([0-9a-f]{12,40})", re.MULTILINE)
 
 
 def git(repo, *args, text=True, input=None, env=None):
@@ -255,6 +256,22 @@ def backported_upstream(repo, revs):
         for upstream in shas:
             holders.setdefault(upstream, []).append(stable)
     return holders
+
+
+def reverted_mainline(repo, revs):
+    """Return the full shas of the commits on Linus's master that the history REVS of REPO reverts.
+
+    A commit doesn't count if a later commit in REVS reverts the revert.
+    """
+    reverted = {}  # full sha -> the commit that reverts it
+    log = git(repo, "log", "--reverse", "--format=%H%x00%B%x1e", revs)
+    for record in log.split("\x1e"):
+        sha, _, body = record.strip("\n").partition("\x00")
+        for target, upstream in STABLE_REVERT.findall(body):
+            reverted = {commit: by for commit, by in reverted.items() if not by.startswith(target)}
+            if commit := mainline_commit(repo, upstream or target):
+                reverted[commit] = sha
+    return set(reverted)
 
 
 def changed_lines(repo, commits):
@@ -493,8 +510,10 @@ def main():
     in_stable = backported_upstream(repo, f"{series_tag}..{stable_tag}")
     assert in_stable, f"no upstream references in {series_tag}..{stable_tag}"
 
+    reverted = reverted_mainline(repo, f"{series_tag}..{stable_tag}")
+
     def in_release(sha):
-        return sha in in_stable or is_ancestor(repo, sha, series_tag)
+        return sha in in_stable or (is_ancestor(repo, sha, series_tag) and sha not in reverted)
 
     def present(sha):  # in the release, or in the fork on top of it (a carried fix stays through a move)
         return in_release(sha) or sha in carried
