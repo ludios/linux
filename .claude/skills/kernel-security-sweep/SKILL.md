@@ -2,19 +2,19 @@
 name: kernel-security-sweep
 description: >-
   Find, triage, verify and take the fixes from Linus's tree that this fork's base still
-  lacks (7.3.y on `prime`, 6.18.y on `prime-6.18`): security fixes, and cifs data-loss
+  lacks (7.3.y on `prime-7.3`, 6.18.y on `prime`): security fixes, and cifs data-loss
   fixes. Use when the user asks things like "any kernel fixes we need?" or "sweep the
   kernel", after either branch has moved to a newer release, and when nixpkgs's
   prime-security-sweep skill sends you here for the kernel.
 ---
 
-# Kernel security sweep for `prime`
+# Kernel security sweep for `prime-7.3`
 
-`prime` is a 7.3.y release plus one commit for each fix or patch that the fork carries.
+`prime-7.3` is a 7.3.y release plus one commit for each fix or patch that the fork carries.
 "This fork" in AGENTS.md says what the commits are, how a commit for an upstream fix must
-look, how to compile it, and how to move `prime` to a newer release. The user's machines
-run one commit of the fork, the one that a kernel in the user's nixpkgs fork
-(~/code/system/nixpkgs) pins: `linux_6_18` pins `prime-6.18`, and `linux_7_3` pinned
+look, how to compile it, and how to move `prime-7.3` to a newer release. The user's
+machines run one commit of the fork, the one that a kernel in the user's nixpkgs fork
+(~/code/system/nixpkgs) pins: `linux_6_18` pins `prime`, and `linux_7_3` pinned
 nothing of the fork's as of 2026-12-22. Follow AGENTS.md throughout (hostname check, git
 protocol, commit template, reviews); this skill adds how to find the fixes and which ones
 to take.
@@ -31,35 +31,35 @@ The script is `scripts/kernel-pending.py` next to this file
 (`S=.claude/skills/kernel-security-sweep/scripts`). It works in the main checkout, not in a
 `git clone --shared` copy, which lacks the remotes.
 
-## Sweeping `prime-6.18`
+## Sweeping `prime`
 
-`prime-6.18` is the fork for 6.18, and is what the machines run while nixpkgs's `linux_6_18`
+`prime` is the fork for 6.18, and is what the machines run while nixpkgs's `linux_6_18`
 is their kernel. A sweep of the kernel then covers it too, or first. The steps are the
-same, with `prime-6.18` for `prime`, v6.18.N for v7.3.N, `queue-6.18/` for `queue-7.3/`
-and `linux_6_18` for `linux_7_3`: give the script `--rev prime-6.18` (it finds the
-release from that commit's Makefile), and make the commits in a `git clone --shared`
-copy, because this checkout is on `prime`. A fix that both branches lack needs a commit
+same, with `prime` for `prime-7.3`, v6.18.N for v7.3.N, `queue-6.18/` for `queue-7.3/`
+and `linux_6_18` for `linux_7_3`: give the script `--rev prime` (it finds the release
+from that commit's Makefile), and make the commits in a `git clone --shared` copy if this
+checkout is on `prime-7.3`. A fix that both branches lack needs a commit
 on each, and each one's own look at whether the bug is there.
 
 ## 1. Orient
 
 ```sh
 hostname                                      # must end in "clank"
-git status -sb                                # on prime, and nothing staged or changed
-git log --oneline v7.3.N..prime               # what the fork carries (N: "This fork" in AGENTS.md)
+git status -sb                                # on prime-7.3, and nothing staged or changed
+git log --oneline v7.3.N..prime-7.3           # what the fork carries (N: "This fork" in AGENTS.md)
 git ls-remote --tags stable 'v7.3.*' | rg -o 'v7\.3\.[0-9]+$' | sort -V | tail -1
 pin=$(nix-instantiate --eval --raw ~/code/system/nixpkgs -A linux_7_3.src.rev) &&
-  git diff --stat "$pin" prime -- . ':!AGENTS.md' ':!.claude' ':!ai-notes'
+  git diff --stat "$pin" prime-7.3 -- . ':!AGENTS.md' ':!.claude' ':!ai-notes'
 ```
 
 - If linux-stable has a newer 7.3.y release than the fork's base, tell the user, and move
-  the fork first (AGENTS.md, "Moving `prime` to a newer 7.3.y release") unless they say
+  the fork first (AGENTS.md, "Moving `prime-7.3` to a newer 7.3.y release") unless they say
   otherwise: the release brings most of what a sweep would find, and the sweep then covers
   what is left. kernel.org's `releases.json` can name a release some minutes after
   linux-stable has its tag.
-- The last command compares the kernel source that nixpkgs pins with `prime`'s. An error
+- The last command compares the kernel source that nixpkgs pins with `prime-7.3`'s. An error
   about a missing `rev` means that `linux_7_3` is still the plain release, with nothing of
-  the fork's. If it prints a diffstat, the machines' kernel isn't built from `prime`'s
+  the fork's. If it prints a diffstat, the machines' kernel isn't built from `prime-7.3`'s
   source (a fix is committed but not pinned, or the pin wasn't moved after a rebase): say
   so in the report.
 
@@ -72,14 +72,14 @@ python3 -I $S/kernel-pending.py --all-in fs/smb/client/ --all-in fs/smb/common/ 
 
 Disclosed kernel bugs (oss-security, linux-distros embargoes) are normally fixed in a
 7.3.y release by the time they're posted; check each such fix with
-`git show <sha> | git apply --check -R` (with a clean work tree on `prime`, it succeeds
-if `prime` has the change).
+`git show <sha> | git apply --check -R` (with a clean work tree on `prime-7.3`, it succeeds
+if `prime-7.3` has the change).
 The bigger gap is the merge window: Linus's tree takes hundreds of `Cc: stable` fixes
 that Greg and Sasha only queue after -rc1, and netdev fixes rarely Cc stable at all
 (AUTOSEL picks them by `Fixes:`, sometimes never). `kernel-pending.py` fetches Linus's
 master and lists the fixes since the second-newest release that look like security bugs
 (the regexes are a net, not a verdict), each with ALREADY, CLEAN or FAIL against
-`prime`'s tree. The fixes that `prime` carries come first, as CARRIED lines, one for
+`prime-7.3`'s tree. The fixes that `prime-7.3` carries come first, as CARRIED lines, one for
 each upstream sha that a commit names: a line whose subject is `(not in this repository)`
 is usually the other copy of a drm fix, which the commit's `(cherry picked from commit
 <sha>)` line names.
@@ -101,10 +101,10 @@ git clone --bare https://git.kernel.org/pub/scm/linux/kernel/git/stable/stable-q
 ```
 
 The script reads the carried fixes from the `commit <sha> upstream.` lines between the
-fork's base tag and `prime`, so a fix shows as CARRIED once it is committed. The user's
+fork's base tag and `prime-7.3`, so a fix shows as CARRIED once it is committed. The user's
 own patches don't have such a line, so the script doesn't know them: before taking a
 candidate, search the fork's commits for its subject and its sha (`git log --grep`, from
-the base tag to `prime`). With `--release v7.3.N` (a newer release, for moving the
+the base tag to `prime-7.3`). With `--release v7.3.N` (a newer release, for moving the
 fork), it prints `CARRIED ... (in v7.3.N: drop <fork commit>)` for each carried fix
 that the release contains, and checks the other fixes against the release's tree. When the
 release's version of a carried fix changes other lines than the fork's, it prints `(in
@@ -131,9 +131,9 @@ Take only what is all of:
   `[fixes X, not in the release]` when a `Fixes:` tag names a commit X that v7.3
   doesn't contain and that no 7.3.y commit names as its upstream; 7.3.y then has the
   bug only if it has X's change some other way, so look for the code that X added in
-  `prime`'s tree. A fix without a `Fixes:` tag gets no note: find the commit X that
+  `prime-7.3`'s tree. A fix without a `Fixes:` tag gets no note: find the commit X that
   brought its bug, then `git merge-base --is-ancestor X v7.3` (v7.3 contains X), or
-  read each hit of `git log v7.3..prime --grep=<X's full sha>`: a backport of X names
+  read each hit of `git log v7.3..prime-7.3 --grep=<X's full sha>`: a backport of X names
   it in a `commit <sha> upstream.` line, but a `Fixes:` line or a revert names it too.
 
 Read the FAIL entries too: one can fail only on context (mainline's `skb_valid_dst()`
@@ -242,7 +242,7 @@ give `linux_7_3`'s `argsOverride` in nixpkgs's pkgs/top-level/linux-kernels.nix 
 before it is pushed" shows how to get the hash and put the source in the store), in a
 commit there that follows nixpkgs's AGENTS.md. Hydra can't fetch the
 rev until the user pushes the fork, so the report gives the user the push command
-(`git push ludios prime`, or `prime-6.18`; after a move to a newer release, the
+(`git push ludios prime-7.3`, or `prime`; after a move to a newer release, the
 `--force-with-lease` form in AGENTS.md).
 
 Report: lead with what was taken (commit, what it fixes, who reaches it, how it was

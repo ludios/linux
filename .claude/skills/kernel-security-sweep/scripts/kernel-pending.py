@@ -1,7 +1,7 @@
 """List mainline fixes that look like security bugs and a stable release lacks.
 
 Works in the checkout of the ludios/linux fork that holds this script: a full
-clone with the remote `linus`, where REV (default: prime) is a stable release
+clone with the remote `linus`, where REV (default: prime-7.3) is a stable release
 plus the fixes that the fork carries.  Fetches Linus's master, takes its
 commits since BASE (default: the second-newest vX.Y tag, so a release doesn't
 hide the previous cycle's fixes) that are Cc stable or carry a Fixes: tag,
@@ -46,7 +46,7 @@ queue can't be read, the script warns on stderr and goes on without the marks.
 Usage: python3 -I kernel-pending.py [--rev REV] [--release vX.Y.N] [--base vX.Y] [--queue QUEUE]
                                     [--no-fetch] [--all-in PATH]...
   --no-fetch  read Linus's master and QUEUE as last fetched (two runs then read the same history)
-  REV       commit of the fork whose carried fixes to read (default prime)
+  REV       commit of the fork whose carried fixes to read (default prime-7.3)
   vX.Y.N    release tag that the fork is about to move to; fetch it first:
             git fetch stable tag vX.Y.N
   QUEUE     clone of https://git.kernel.org/pub/scm/linux/kernel/git/stable/stable-queue.git
@@ -439,7 +439,7 @@ def follow_ups(records):
 def candidates(records, skip, all_in):
     """Yield (sha, subject, body) for the RECORDS that look like security fixes, or touch ALL_IN.
 
-    skip: full shas to leave out (in the stable release, or carried by prime).
+    skip: full shas to leave out (in the stable release, or carried by REV).
     all_in: tuple of path prefixes whose fixes count whatever else their message says.
     """
     for sha, subject, body, names in records:
@@ -474,7 +474,7 @@ def apply_status(repo, index, sha):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--rev", default="prime", help="commit of the fork whose carried fixes to read (default prime)")
+    ap.add_argument("--rev", default="prime-7.3", help="commit of the fork whose carried fixes to read (default prime-7.3)")
     ap.add_argument("--release", metavar="vX.Y.N", help="release that the fork is about to move to")
     ap.add_argument("--base", help="mainline tag to start from (default: the second-newest release)")
     ap.add_argument("--queue", default="~/cloned/stable-queue", help="clone of stable-queue.git")
