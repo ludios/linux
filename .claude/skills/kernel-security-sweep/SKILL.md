@@ -110,7 +110,7 @@ Take only what is all of:
 - small, merged by its maintainer, with no `Fixes: <it>` follow-up in Linus's tree (the
   script notes `[followed by ...]`), and CLEAN or failing only on context you can fix
   with one substitution; a fix that needs more only when it is important and small
-  enough to backport by hand (not a GPU fix: see the GPU deployment fact);
+  enough to backport by hand;
 - a bug 6.18 really has. CLEAN doesn't show that: 86b6471e690c applied cleanly, but its
   bug needs 1e3b9e1c77fe, a reordering 6.18 never got. The script notes
   `[fixes X, not in the release]` when a `Fixes:` tag names a commit X that v6.18
