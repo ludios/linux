@@ -1631,6 +1631,15 @@ err_register_notifier:
 	synchronize_srcu(&kfd_processes_srcu);
 
 	/*
+	 * kfd_process_wq_release() frees the memory, but it does not
+	 * destroy the queue manager: on the normal path that is done by
+	 * kfd_process_notifier_release_internal(), which this error path
+	 * cannot reach, because no mmu notifier was registered for the
+	 * process.  Destroy it here, before the references are dropped.
+	 */
+	pqm_uninit(&process->pqm);
+
+	/*
 	 * Drop the reference that keeps a failing free_notifier() from
 	 * starting kfd_process_wq_release() and the one taken by
 	 * kref_init().
