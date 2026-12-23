@@ -3448,7 +3448,9 @@ static int kfd_mmap(struct file *filep, struct vm_area_struct *vma)
 	if (!process)
 		return -ESRCH;
 
-	if (process->lead_thread != current->group_leader)
+	/* Same check as kfd_ioctl(): refuse a fd inherited across execve() */
+	if (process->lead_thread != current->group_leader ||
+	    process->mm != current->mm)
 		return -EBADF;
 
 	mmap_offset = vma->vm_pgoff << PAGE_SHIFT;
