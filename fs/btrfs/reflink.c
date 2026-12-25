@@ -782,6 +782,7 @@ static noinline int btrfs_clone_files(struct file *file, struct file *file_src,
 	const u64 src_isize = src->vfs_inode.i_size;
 	const u64 inode_isize = inode->vfs_inode.i_size;
 	int ret;
+	int ret2;
 	u64 len = olen;
 	const u32 bs = fs_info->sectorsize;
 	u64 end;
@@ -830,8 +831,6 @@ static noinline int btrfs_clone_files(struct file *file, struct file *file_src,
 	ret = btrfs_clone(src, inode, off, olen, len, destoff, false);
 	btrfs_unlock_extent(&inode->io_tree, destoff, end, &cached_state);
 	filemap_invalidate_unlock(inode->vfs_inode.i_mapping);
-	if (ret < 0)
-		return ret;
 
 	/*
 	 * We may have copied an inline extent into a page of the destination
@@ -843,15 +842,18 @@ static noinline int btrfs_clone_files(struct file *file, struct file *file_src,
 	 * could come from some range other than the copied inline extent's
 	 * destination range and we have no way to know that.
 	 */
-	ret = btrfs_wait_ordered_range(inode, destoff, len);
-	if (ret < 0)
-		return ret;
+	ret2 = btrfs_wait_ordered_range(inode, destoff, len);
+	if (!ret)
+		ret = ret2;
 
 	/*
 	 * Invalidate page cache so that future reads will see the cloned data
-	 * immediately and not the previous data.
+	 * immediately and not the previous data. After an error, too, as we may
+	 * have cloned a part of the range.
 	 */
-	ret = filemap_invalidate_inode(&inode->vfs_inode, false, destoff, end);
+	ret2 = filemap_invalidate_inode(&inode->vfs_inode, false, destoff, end);
+	if (!ret)
+		ret = ret2;
 	if (ret < 0)
 		return ret;
 
