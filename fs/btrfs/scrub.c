@@ -2604,6 +2604,46 @@ out:
 	return ret;
 }
 
+/*
+ * Commit the running transaction, or wait for its commit if that has begun. The
+ * caller must have paused the scrub.
+ *
+ * The task that runs a scrub must not commit by itself, nor wait for a commit
+ * that can't happen anymore: if a commit fails, then cleanup_transaction() waits
+ * until all scrubs have stopped, often in the transaction kthread.
+ */
+static int scrub_commit_transaction(struct btrfs_root *root)
+{
+	struct btrfs_fs_info *fs_info = root->fs_info;
+	struct btrfs_trans_handle *trans;
+	struct btrfs_transaction *cur_trans;
+
+	trans = btrfs_attach_transaction_barrier(root);
+	if (IS_ERR(trans)) {
+		if (PTR_ERR(trans) == -ENOENT)
+			return 0;
+		return PTR_ERR(trans);
+	}
+
+	cur_trans = trans->transaction;
+	refcount_inc(&cur_trans->use_count);
+	btrfs_end_transaction(trans);
+
+	btrfs_might_wait_for_state(fs_info, BTRFS_LOCKDEP_TRANS_COMPLETED);
+	do {
+		/* The kthread misses this if it is busy, so repeat it. */
+		if (cur_trans->state < TRANS_STATE_COMMIT_PREP) {
+			set_bit(BTRFS_FS_COMMIT_TRANS, &fs_info->flags);
+			wake_up_process(fs_info->transaction_kthread);
+		}
+	} while (!wait_event_timeout(cur_trans->commit_wait,
+				     cur_trans->state == TRANS_STATE_COMPLETED ||
+				     BTRFS_FS_ERROR(fs_info), HZ / 10));
+	btrfs_put_transaction(cur_trans);
+
+	return BTRFS_FS_ERROR(fs_info);
+}
+
 static int finish_extent_writes_for_zoned(struct btrfs_root *root,
 					  struct btrfs_block_group *cache)
 {
@@ -2616,7 +2656,7 @@ static int finish_extent_writes_for_zoned(struct btrfs_root *root,
 	btrfs_wait_nocow_writers(cache);
 	btrfs_wait_ordered_roots(fs_info, U64_MAX, cache);
 
-	return btrfs_commit_current_transaction(root);
+	return scrub_commit_transaction(root);
 }
 
 static noinline_for_stack
