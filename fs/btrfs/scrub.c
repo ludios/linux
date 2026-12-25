@@ -2541,12 +2541,12 @@ static noinline_for_stack int scrub_stripe(struct scrub_ctx *sctx,
 			stripe_logical += chunk_logical;
 			ret = scrub_raid56_parity_stripe(sctx, scrub_dev, bg,
 							 map, stripe_logical);
+			if (ret)
+				goto out;
 			spin_lock(&sctx->stat_lock);
 			sctx->stat.last_physical = min(physical + BTRFS_STRIPE_LEN,
 						       physical_end);
 			spin_unlock(&sctx->stat_lock);
-			if (ret)
-				goto out;
 			goto next;
 		}
 
