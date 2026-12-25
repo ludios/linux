@@ -1651,62 +1651,66 @@ static void backup_super_roots(struct btrfs_fs_info *info)
 
 	info->backup_root_index = (next_backup + 1) % BTRFS_NUM_BACKUP_ROOTS;
 
-	btrfs_set_backup_tree_root(root_backup, info->tree_root->node->start);
+	/*
+	 * The next transaction may be running already, and may have COWed the
+	 * roots. The commit roots are ours until this commit is done.
+	 */
+	btrfs_set_backup_tree_root(root_backup, info->tree_root->commit_root->start);
 	btrfs_set_backup_tree_root_gen(root_backup,
-			       btrfs_header_generation(info->tree_root->node));
+			       btrfs_header_generation(info->tree_root->commit_root));
 
 	btrfs_set_backup_tree_root_level(root_backup,
-			       btrfs_header_level(info->tree_root->node));
+			       btrfs_header_level(info->tree_root->commit_root));
 
-	btrfs_set_backup_chunk_root(root_backup, info->chunk_root->node->start);
+	btrfs_set_backup_chunk_root(root_backup, info->chunk_root->commit_root->start);
 	btrfs_set_backup_chunk_root_gen(root_backup,
-			       btrfs_header_generation(info->chunk_root->node));
+			       btrfs_header_generation(info->chunk_root->commit_root));
 	btrfs_set_backup_chunk_root_level(root_backup,
-			       btrfs_header_level(info->chunk_root->node));
+			       btrfs_header_level(info->chunk_root->commit_root));
 
 	if (!btrfs_fs_incompat(info, EXTENT_TREE_V2)) {
 		struct btrfs_root *extent_root = btrfs_extent_root(info, 0);
 		struct btrfs_root *csum_root = btrfs_csum_root(info, 0);
 
 		btrfs_set_backup_extent_root(root_backup,
-					     extent_root->node->start);
+					     extent_root->commit_root->start);
 		btrfs_set_backup_extent_root_gen(root_backup,
-				btrfs_header_generation(extent_root->node));
+				btrfs_header_generation(extent_root->commit_root));
 		btrfs_set_backup_extent_root_level(root_backup,
-					btrfs_header_level(extent_root->node));
+					btrfs_header_level(extent_root->commit_root));
 
-		btrfs_set_backup_csum_root(root_backup, csum_root->node->start);
+		btrfs_set_backup_csum_root(root_backup, csum_root->commit_root->start);
 		btrfs_set_backup_csum_root_gen(root_backup,
-					       btrfs_header_generation(csum_root->node));
+					       btrfs_header_generation(csum_root->commit_root));
 		btrfs_set_backup_csum_root_level(root_backup,
-						 btrfs_header_level(csum_root->node));
+						 btrfs_header_level(csum_root->commit_root));
 	}
 
 	/*
 	 * we might commit during log recovery, which happens before we set
 	 * the fs_root.  Make sure it is valid before we fill it in.
 	 */
-	if (info->fs_root && info->fs_root->node) {
+	if (info->fs_root && info->fs_root->commit_root) {
 		btrfs_set_backup_fs_root(root_backup,
-					 info->fs_root->node->start);
+					 info->fs_root->commit_root->start);
 		btrfs_set_backup_fs_root_gen(root_backup,
-			       btrfs_header_generation(info->fs_root->node));
+			       btrfs_header_generation(info->fs_root->commit_root));
 		btrfs_set_backup_fs_root_level(root_backup,
-			       btrfs_header_level(info->fs_root->node));
+			       btrfs_header_level(info->fs_root->commit_root));
 	}
 
-	btrfs_set_backup_dev_root(root_backup, info->dev_root->node->start);
+	btrfs_set_backup_dev_root(root_backup, info->dev_root->commit_root->start);
 	btrfs_set_backup_dev_root_gen(root_backup,
-			       btrfs_header_generation(info->dev_root->node));
+			       btrfs_header_generation(info->dev_root->commit_root));
 	btrfs_set_backup_dev_root_level(root_backup,
-				       btrfs_header_level(info->dev_root->node));
+				       btrfs_header_level(info->dev_root->commit_root));
 
 	btrfs_set_backup_total_bytes(root_backup,
-			     btrfs_super_total_bytes(info->super_copy));
+			     btrfs_super_total_bytes(info->super_for_commit));
 	btrfs_set_backup_bytes_used(root_backup,
-			     btrfs_super_bytes_used(info->super_copy));
+			     btrfs_super_bytes_used(info->super_for_commit));
 	btrfs_set_backup_num_devices(root_backup,
-			     btrfs_super_num_devices(info->super_copy));
+			     btrfs_super_num_devices(info->super_for_commit));
 
 	/*
 	 * if we don't copy this out to the super_copy, it won't get remembered
