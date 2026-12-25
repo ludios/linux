@@ -2168,13 +2168,6 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 
 	ASSERT(sctx->raid56_data_stripes);
 
-	ret = should_cancel_scrub(sctx);
-	if (ret < 0)
-		return ret;
-
-	if (atomic_read(&fs_info->scrub_pause_req))
-		scrub_blocked_if_needed(sctx);
-
 	spin_lock(&bg->lock);
 	if (test_bit(BLOCK_GROUP_FLAG_REMOVED, &bg->runtime_flags)) {
 		spin_unlock(&bg->lock);
@@ -2286,6 +2279,30 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 					  &extent_bitmap);
 }
 
+/* Return an error if the scrub must stop, and let a transaction commit. */
+static int scrub_cancel_or_pause(struct scrub_ctx *sctx)
+{
+	struct btrfs_fs_info *fs_info = sctx->fs_info;
+	int ret;
+
+	ret = should_cancel_scrub(sctx);
+	if (ret < 0)
+		return ret;
+
+	if (atomic_read(&fs_info->scrub_pause_req)) {
+		/*
+		 * Once the transaction is committed, sectors that are queued
+		 * may be freed and get new data, for which their checksums and
+		 * generations are wrong.
+		 */
+		ret = flush_scrub_stripes(sctx);
+		if (ret < 0)
+			return ret;
+		scrub_blocked_if_needed(sctx);
+	}
+	return 0;
+}
+
 /*
  * Scrub one range which can only has simple mirror based profile.
  * (Including all range in SINGLE/DUP/RAID1/RAID1C*, and each stripe in
@@ -2300,7 +2317,6 @@ static int scrub_simple_mirror(struct scrub_ctx *sctx,
 			       struct btrfs_device *device,
 			       u64 physical, int mirror_num)
 {
-	struct btrfs_fs_info *fs_info = sctx->fs_info;
 	const u64 logical_end = logical_start + logical_length;
 	u64 cur_logical = logical_start;
 	int ret = 0;
@@ -2313,12 +2329,9 @@ static int scrub_simple_mirror(struct scrub_ctx *sctx,
 		u64 found_logical = U64_MAX;
 		u64 cur_physical = physical + cur_logical - logical_start;
 
-		ret = should_cancel_scrub(sctx);
+		ret = scrub_cancel_or_pause(sctx);
 		if (ret < 0)
 			break;
-
-		if (atomic_read(&fs_info->scrub_pause_req))
-			scrub_blocked_if_needed(sctx);
 
 		spin_lock(&bg->lock);
 		if (test_bit(BLOCK_GROUP_FLAG_REMOVED, &bg->runtime_flags)) {
@@ -2523,6 +2536,10 @@ static noinline_for_stack int scrub_stripe(struct scrub_ctx *sctx,
 	 * using their physical offset.
 	 */
 	while (physical < physical_end) {
+		ret = scrub_cancel_or_pause(sctx);
+		if (ret < 0)
+			goto out;
+
 		ret = get_raid56_logic_offset(physical, stripe_index, map,
 					      &logical, &stripe_logical);
 		logical += chunk_logical;
@@ -2558,6 +2575,7 @@ next:
 		spin_lock(&sctx->stat_lock);
 		sctx->stat.last_physical = physical;
 		spin_unlock(&sctx->stat_lock);
+		cond_resched();
 	}
 out:
 	ret2 = flush_scrub_stripes(sctx);
