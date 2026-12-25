@@ -1107,6 +1107,17 @@ static int alloc_rbio_parity_pages(struct btrfs_raid_bio *rbio)
 }
 
 /*
+ * Return how many sectors of a vertical stripe may fail.
+ *
+ * During a replace, bioc->max_errors allows one more, for the copy that goes to
+ * the target.  But error_bitmap only has the real stripes.
+ */
+static int rbio_max_errors(const struct btrfs_raid_bio *rbio)
+{
+	return rbio->bioc->max_errors - rbio->bioc->replace_nr_stripes;
+}
+
+/*
  * Return the total number of errors found in the vertical stripe of @sector_nr.
  *
  * @faila and @failb will also be updated to the first and second stripe
@@ -1206,7 +1217,7 @@ static int rbio_add_io_sector(struct btrfs_raid_bio *rbio,
 		/* Check if we have reached tolerance early. */
 		found_errors = get_rbio_veritical_errors(rbio, sector_nr,
 							 NULL, NULL);
-		if (unlikely(found_errors > rbio->bioc->max_errors))
+		if (unlikely(found_errors > rbio_max_errors(rbio)))
 			return -EIO;
 		return 0;
 	}
@@ -1895,7 +1906,7 @@ static int recover_vertical(struct btrfs_raid_bio *rbio, int sector_nr,
 	if (!found_errors)
 		return 0;
 
-	if (unlikely(found_errors > rbio->bioc->max_errors))
+	if (unlikely(found_errors > rbio_max_errors(rbio)))
 		return -EIO;
 
 	/*
@@ -2448,7 +2459,7 @@ static void rmw_rbio(struct btrfs_raid_bio *rbio)
 		int found_errors;
 
 		found_errors = get_rbio_veritical_errors(rbio, sectornr, NULL, NULL);
-		if (unlikely(found_errors > rbio->bioc->max_errors)) {
+		if (unlikely(found_errors > rbio_max_errors(rbio))) {
 			ret = -EIO;
 			break;
 		}
@@ -2742,7 +2753,7 @@ static int recover_scrub_rbio(struct btrfs_raid_bio *rbio)
 
 		found_errors = get_rbio_veritical_errors(rbio, sector_nr,
 							 &faila, &failb);
-		if (unlikely(found_errors > rbio->bioc->max_errors)) {
+		if (unlikely(found_errors > rbio_max_errors(rbio))) {
 			ret = -EIO;
 			goto out;
 		}
@@ -2766,7 +2777,7 @@ static int recover_scrub_rbio(struct btrfs_raid_bio *rbio)
 		 * data, so the capability of the repair is declined.  (In the
 		 * case of RAID5, we can not repair anything.)
 		 */
-		if (unlikely(dfail > rbio->bioc->max_errors - 1)) {
+		if (unlikely(dfail > rbio_max_errors(rbio) - 1)) {
 			ret = -EIO;
 			goto out;
 		}
@@ -2874,7 +2885,7 @@ static void scrub_rbio(struct btrfs_raid_bio *rbio)
 		int found_errors;
 
 		found_errors = get_rbio_veritical_errors(rbio, sector_nr, NULL, NULL);
-		if (unlikely(found_errors > rbio->bioc->max_errors)) {
+		if (unlikely(found_errors > rbio_max_errors(rbio))) {
 			ret = -EIO;
 			break;
 		}
