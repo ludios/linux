@@ -1067,7 +1067,9 @@ int btrfs_del_csums(struct btrfs_trans_handle *trans,
 			 */
 			ret = btrfs_split_item(trans, root, path, &key, offset);
 			if (unlikely(ret && ret != -EAGAIN)) {
-				btrfs_abort_transaction(trans, ret);
+				/* An fsync that can't write its log commits. */
+				if (btrfs_root_id(root) != BTRFS_TREE_LOG_OBJECTID)
+					btrfs_abort_transaction(trans, ret);
 				break;
 			}
 			ret = 0;
