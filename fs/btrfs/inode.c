@@ -8746,6 +8746,9 @@ static int btrfs_rename(struct mnt_idmap *idmap,
 			}
 			BUG_ON(new_inode->i_nlink == 0);
 		} else {
+			btrfs_record_replaced_inode(trans, BTRFS_I(new_inode),
+						    BTRFS_I(old_inode),
+						    BTRFS_I(old_dir));
 			ret = btrfs_unlink_inode(trans, BTRFS_I(new_dir),
 						 BTRFS_I(d_inode(new_dentry)),
 						 &new_fname.disk_name);

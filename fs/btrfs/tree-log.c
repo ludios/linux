@@ -8079,6 +8079,38 @@ error:
 }
 
 /*
+ * Call this before a rename from @old_dir removes the name of @victim to give it
+ * to @inode.
+ *
+ * If @victim was created in this transaction, or got its name in it, then the
+ * name may exist only in the log. The rename removes it from there, but only
+ * logs the new name if @inode or @old_dir is in the log, see
+ * btrfs_log_new_name(). If neither is, then after the next log sync the name
+ * would refer to neither of the two inodes, so make sure that the log isn't used
+ * anymore.
+ *
+ * A name from an older transaction stays, but only if the log has no other name
+ * of @victim: otherwise log replay removes the names that the log doesn't have.
+ * And for a directory, last_unlink_trans doesn't tell if it was renamed.
+ */
+void btrfs_record_replaced_inode(struct btrfs_trans_handle *trans,
+				 struct btrfs_inode *victim,
+				 struct btrfs_inode *inode,
+				 struct btrfs_inode *old_dir)
+{
+	if (victim->generation < trans->transid &&
+	    victim->last_unlink_trans < trans->transid &&
+	    victim->vfs_inode.i_nlink == 1 &&
+	    !S_ISDIR(victim->vfs_inode.i_mode))
+		return;
+
+	if (inode_logged(trans, victim, NULL) != 0 &&
+	    inode_logged(trans, inode, NULL) != 1 &&
+	    inode_logged(trans, old_dir, NULL) != 1)
+		btrfs_set_log_full_commit(trans);
+}
+
+/*
  * there are some corner cases where we want to force a full
  * commit instead of allowing a directory to be logged.
  *
