@@ -976,9 +976,11 @@ static struct extent_map *get_extent_map(struct btrfs_inode *inode,
 static void btrfs_readahead_expand(struct readahead_control *ractl,
 				   const struct extent_map *em)
 {
+	struct btrfs_inode *inode = BTRFS_I(ractl->mapping->host);
 	const u64 ra_pos = readahead_pos(ractl);
 	const u64 ra_end = ra_pos + readahead_length(ractl);
 	const u64 em_end = em->start + em->len;
+	u64 new_end;
 
 	/* No expansion for holes and inline extents. */
 	if (em->disk_bytenr > EXTENT_MAP_LAST_BYTE)
@@ -987,8 +989,20 @@ static void btrfs_readahead_expand(struct readahead_control *ractl,
 	ASSERT(em_end >= ra_pos,
 	       "extent_map %llu %llu ends before current readahead position %llu",
 	       em->start, em->len, ra_pos);
-	if (em_end > ra_end)
-		readahead_expand(ractl, ra_pos, em_end - ra_pos);
+	if (em_end <= ra_end)
+		return;
+
+	/*
+	 * Nobody may change the extents that we read, so lock the range that is
+	 * added, too. btrfs_readahead() unlocks it. This is only readahead, so
+	 * don't wait for a lock or an ordered extent.
+	 */
+	if (!btrfs_try_lock_ordered_range(inode, ra_end, em_end - 1, NULL))
+		return;
+	readahead_expand(ractl, ra_pos, em_end - ra_pos);
+	new_end = ra_pos + readahead_length(ractl);
+	if (new_end < em_end)
+		btrfs_unlock_extent(&inode->io_tree, new_end, em_end - 1, NULL);
 }
 
 /*
@@ -2823,7 +2837,8 @@ void btrfs_readahead(struct readahead_control *rac)
 	while ((folio = readahead_folio(rac)) != NULL)
 		btrfs_do_readpage(folio, &em_cached, &bio_ctrl);
 
-	btrfs_unlock_extent(&inode->io_tree, start, end, &cached_state);
+	/* The range has grown if btrfs_readahead_expand() was called. */
+	btrfs_unlock_extent(&inode->io_tree, start, readahead_pos(rac) - 1, &cached_state);
 
 	if (em_cached)
 		btrfs_free_extent_map(em_cached);
