@@ -80,6 +80,8 @@ struct btrfs_bio {
 	/* For internal use in read end I/O handling */
 	unsigned int mirror_num;
 	atomic_t pending_ios;
+	/* From btrfs_dev_io_start(), valid while the bio uses the devices. */
+	int dev_io_idx;
 	struct work_struct end_io_work;
 
 	/* Save the first error status of split bio. */

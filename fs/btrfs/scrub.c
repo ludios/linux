@@ -2105,6 +2105,7 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	const int data_stripes = nr_data_stripes(map);
 	unsigned long extent_bitmap = 0;
 	u64 length = btrfs_stripe_nr_to_offset(data_stripes);
+	int dev_io_idx;
 	int ret;
 
 	ASSERT(sctx->raid56_data_stripes);
@@ -2217,13 +2218,13 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	bio->bi_private = &io_done;
 	bio->bi_end_io = raid56_scrub_wait_endio;
 
-	btrfs_bio_counter_inc_blocked(fs_info);
+	dev_io_idx = btrfs_dev_io_start(fs_info);
 	ret = btrfs_map_block(fs_info, BTRFS_MAP_WRITE, full_stripe_start,
 			      &length, &bioc, NULL, NULL);
 	if (ret < 0) {
 		bio_put(bio);
 		btrfs_put_bioc(bioc);
-		btrfs_bio_counter_dec(fs_info);
+		btrfs_dev_io_end(fs_info, dev_io_idx);
 		goto out;
 	}
 	rbio = raid56_parity_alloc_scrub_rbio(bio, bioc, scrub_dev, &extent_bitmap,
@@ -2232,7 +2233,7 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	if (!rbio) {
 		ret = -ENOMEM;
 		bio_put(bio);
-		btrfs_bio_counter_dec(fs_info);
+		btrfs_dev_io_end(fs_info, dev_io_idx);
 		goto out;
 	}
 	/* Use the recovered stripes as cache to avoid read them from disk again. */
@@ -2246,7 +2247,7 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	wait_for_completion_io(&io_done);
 	ret = blk_status_to_errno(bio->bi_status);
 	bio_put(bio);
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_dev_io_end(fs_info, dev_io_idx);
 
 out:
 	btrfs_release_path(&extent_path);

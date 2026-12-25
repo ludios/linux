@@ -13,6 +13,7 @@
 #include <linux/completion.h>
 #include <linux/lockdep.h>
 #include <linux/spinlock.h>
+#include <linux/srcu.h>
 #include <linux/mutex.h>
 #include <linux/rwsem.h>
 #include <linux/semaphore.h>
@@ -109,11 +110,6 @@ enum {
 	BTRFS_FS_STATE_TRANS_ABORTED,
 	/* Track if log replay has failed. */
 	BTRFS_FS_STATE_LOG_REPLAY_ABORTED,
-	/*
-	 * Bio operations should be blocked on this filesystem because a source
-	 * or target device is being destroyed as part of a device replace
-	 */
-	BTRFS_FS_STATE_DEV_REPLACING,
 	/* The btrfs_fs_info created for self-tests */
 	BTRFS_FS_STATE_DUMMY_FS_INFO,
 
@@ -358,8 +354,14 @@ struct btrfs_dev_replace {
 
 	struct btrfs_scrub_progress scrub_progress;
 
-	struct percpu_counter bio_counter;
-	wait_queue_head_t replace_wait;
+	/*
+	 * Held in read mode by each IO, from before it looks up its devices
+	 * until it is done with them, so that a replace can wait for the IO that
+	 * may still use a device that it is about to free. IO that starts later
+	 * doesn't have to wait.
+	 */
+	struct srcu_struct io_srcu;
+	bool io_srcu_initialized;
 
 	struct task_struct *replace_task;
 };
