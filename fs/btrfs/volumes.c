@@ -3234,13 +3234,10 @@ int btrfs_init_new_device(struct btrfs_fs_info *fs_info, const char *device_path
 				    "Failed to relocate sys chunks after device initialization. This can be fixed using the \"btrfs balance\" command.");
 		trans = btrfs_attach_transaction(root);
 		if (IS_ERR(trans)) {
-			if (PTR_ERR(trans) == -ENOENT) {
-				bdev_allow_freeze(file_bdev(bdev_file));
-				return 0;
-			}
+			/* The new device was committed above: don't undo it. */
+			bdev_allow_freeze(file_bdev(bdev_file));
 			ret = PTR_ERR(trans);
-			trans = NULL;
-			goto error_sysfs;
+			return ret == -ENOENT ? 0 : ret;
 		}
 		ret = btrfs_commit_transaction(trans);
 	}
@@ -3288,8 +3285,7 @@ error_sysfs:
 	btrfs_drop_chunk_maps_of_device(device);
 	synchronize_rcu();
 error_trans:
-	if (trans)
-		btrfs_end_transaction(trans);
+	btrfs_end_transaction(trans);
 error_free_zone:
 	btrfs_destroy_dev_zone_info(device);
 error_free_device:
