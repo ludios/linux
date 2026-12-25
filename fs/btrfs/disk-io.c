@@ -1547,7 +1547,9 @@ sleep:
 			return 0;
 		if (!again) {
 			set_current_state(TASK_INTERRUPTIBLE);
-			schedule();
+			/* Don't miss the wakeup if somebody asked meanwhile. */
+			if (!kthread_should_park() && !kthread_should_stop())
+				schedule();
 			__set_current_state(TASK_RUNNING);
 		}
 	}
