@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# run-tests BUILD_DIR LOG_DIR [TEST...]
+# Runs guest/TEST.sh (default: all of them) on BUILD_DIR's kernel, each in a VM of its own, JOBS (4) at a time. Exits with 1 if any fails.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")"); build=$1 out=$2; shift 2
+(( $# )) || { cd "$here/guest"; set -- *.sh; cd - > /dev/null; set -- "${@%.sh}"; }
+printf '%s\n' "$@" | xargs -P "${JOBS:-4}" -I T bash -c 'if "$0/run-vm" "$1" "$0/guest/T.sh" "$2/T" > /dev/null 2>&1; then echo "pass  T"; else echo "FAIL  T ($2/T)"; exit 1; fi' "$here" "$build" "$out"

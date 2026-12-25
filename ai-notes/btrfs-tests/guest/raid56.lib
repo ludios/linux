@@ -1,0 +1,51 @@
+# Helpers for the tests of RAID5/6, scrub and replace. run-vm puts this file next to the test in /out.
+M=/mnt/test; bad=0
+devs() { btrfs device scan --forget; btrfs device scan "$@" > /dev/null; }
+expect() { [ "$2" = "$3" ] && echo "ok: $1 $2" || { echo "BAD: $1 is $2, not $3"; bad=1; }; }
+logical() { filefrag -v "$1" | awk '$1=="0:"{print $4*4096}'; } # of a file's first block
+sect() { blockdev --flushbufs $1; dd if=$1 bs=4096 skip=$(($2 / 4096)) count=1 iflag=direct status=none | sha256sum | cut -c1-16; }
+corrupt() { dd if=/dev/urandom of=$1 bs=4096 seek=$(($2 / 4096)) count=1 oflag=direct conv=notrunc status=none; }
+put() { dd if=/dev/urandom of=$1 bs=4096 seek=$(($2 / 4096)) count=${3:-1} oflag=direct conv=notrunc status=none; } # FILE OFFSET [BLOCKS]
+get() { dd if=$1 bs=4096 skip=$(($2 / 4096)) count=1 iflag=direct status=none 2>/dev/null | sha256sum | cut -c1-16; }
+uncorr() { btrfs replace status -1 $M | grep -o '[0-9]* uncorr' | cut -d' ' -f1; }
+# stripe LOGICAL ROWS: the full stripe ROWS behind LOGICAL's, of a RAID5 chunk whose devid 1 is /dev/vda, 2 /dev/vdb and so on.
+# Sets E to the length of the chunk's part on each disk, S to the full stripe's logical address, N to the number of data stripes, D[i] and O[i] to the device and offset of data stripe i, and of the parity for i = N.
+stripe() {
+    local x; x=($(btrfs inspect-internal dump-tree -t chunk ${DEV:-/dev/vda} | python3 -c '
+import re,sys
+L,rows=int(sys.argv[1]),int(sys.argv[2])
+for it in re.split(r"\n\s*item \d+ key ", sys.stdin.read()):
+    m=re.match(r"\(FIRST_CHUNK_TREE CHUNK_ITEM (\d+)\)", it)
+    if not m or "|RAID5" not in it: continue
+    c=int(m[1])
+    if not c<=L<c+int(re.search(r"length (\d+)", it)[1]): continue
+    st=re.findall(r"stripe \d+ devid (\d+) offset (\d+)", it); n=len(st); r=(L-c)//((n-1)<<16)+rows
+    print(int(re.search(r"length (\d+)", it)[1])//(n-1), c+r*((n-1)<<16), n-1, *("/dev/vd%s %d" % (" abcdefgh"[int(st[(i+r)%n][0])], int(st[(i+r)%n][1])+r*65536) for i in range(n)))' "$1" "$2"))
+    E=${x[0]} S=${x[1]} N=${x[2]}; D=() O=(); for i in $(seq 0 $N); do D+=(${x[$((3 + 2 * i))]}); O+=(${x[$((4 + 2 * i))]}); done
+}
+# table NAME DEV START MODE: from byte START on, 4096 bytes of the dm device NAME fail when written (MODE error_writes)
+table() { local s=$(blockdev --getsz $2) x=$(($3 / 512)); echo "0 $x linear $2 0"; echo "$x 8 flakey $2 $x 0 3600 1 $4"; echo "$((x + 8)) $((s - x - 8)) linear $2 $((x + 8))"; }
+plain() { echo "0 $(blockdev --getsz $2) linear $2 0"; }
+swap() { dmsetup load $1 && dmsetup suspend --nolockfs $1 && dmsetup resume $1; } # NAME, the new table on stdin; freezing the filesystem would cancel a replace
+speed() { echo $2 > /sys/fs/btrfs/$(ls /sys/fs/btrfs | grep -- -)/devinfo/$1/scrub_speed_max; } # DEVID BYTES-PER-SECOND
+finished() { for i in $(seq 300); do sleep 0.2; btrfs replace status -1 $M | grep -E "finished|cancel" && return; done; echo "BAD: the replace doesn't finish"; bad=1; }
+running() { btrfs replace status -1 $M | grep "% done" || { echo "BAD: the replace wasn't running"; bad=1; }; }
+dust() { dmsetup create "$1" --table "0 $(blockdev --getsz "$2") dust $2 0 4096"; }
+field() { awk -v f="$1:" '$1==f{print $2}' /tmp/scrub; }        # of btrfs scrub -R's output
+# row LOGICAL ROWS: sets C to the start of the chunk, and P PP, A AP, B BP: devices and physical addresses of parity, data 0 and data 1 of the full stripe ROWS behind LOGICAL's.
+# For one RAID5 data profile on /dev/vda, vdb and vdc.
+row() {
+    read -r C P PP A AP B BP <<< "$(btrfs inspect-internal dump-tree -t chunk /dev/vda | python3 -c '
+import re,sys
+L,rows=int(sys.argv[1]),int(sys.argv[2])
+for it in re.split(r"\n\s*item \d+ key ", sys.stdin.read()):
+    m=re.match(r"\(FIRST_CHUNK_TREE CHUNK_ITEM (\d+)\)", it)
+    if not m or "DATA|RAID5" not in it: continue
+    c=int(m[1])
+    if not c<=L<c+int(re.search(r"length (\d+)", it)[1]): continue
+    st=re.findall(r"stripe \d+ devid (\d+) offset (\d+)", it); r=(L-c)//131072+rows
+    print(c, *("/dev/vd%s %d" % (" abc"[int(st[(i+r)%3][0])], int(st[(i+r)%3][1])+r*65536) for i in (2,0,1)))' "$1" "$2")"
+}
+raid5file() { # SIZE: a RAID5 filesystem on vda, vdb and vdc with one file; sets L, and leaves it unmounted
+    mkfs.btrfs -q -f -b 1G -d raid5 -m raid1 /dev/vda /dev/vdb /dev/vdc 2>/dev/null; mount /dev/vda $M; head -c "$1" /dev/urandom > $M/f; sync; L=$(logical $M/f); umount $M
+}

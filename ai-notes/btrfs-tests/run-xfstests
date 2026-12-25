@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# run-xfstests BUILD_DIR LOG_DIR SHARDS TEST...
+# Deals the tests out to SHARDS VMs that run side by side. Results in LOG_DIR/shardN. Env: MKFS_OPTIONS, MOUNT_OPTIONS, and run-vm's (raise TIMEOUT).
+set -euo pipefail
+here=$(dirname "$(realpath "$0")"); build=$1 out=$2 shards=$3; shift 3; mkdir -p "$out"
+for ((s = 0; s < shards; s++)); do
+    mine=(); i=0; for t in "$@"; do (( i++ % shards == s )) && mine+=("$t"); done
+    (( ${#mine[@]} )) || continue
+    cat > "$out/shard$s.sh" <<GUEST
+export TEST_DEV=/dev/vda TEST_DIR=/mnt/test SCRATCH_MNT=/mnt/scratch SCRATCH_DEV_POOL="/dev/vdb /dev/vdc /dev/vdd /dev/vde /dev/vdf /dev/vdg"
+export LOGWRITES_DEV=/dev/vdh FSTYP=btrfs MKFS_OPTIONS="${MKFS_OPTIONS:-}" MOUNT_OPTIONS="${MOUNT_OPTIONS:-}"
+mkdir -p /out/x; cd /out/x  # on the host, so that a timeout keeps the results
+mkfs.btrfs -q -f \$MKFS_OPTIONS \$TEST_DEV; xfstests-check ${mine[*]}
+GUEST
+    "$here/run-vm" "$build" "$out/shard$s.sh" "$out/shard$s" &
+done
+wait || true
+echo "== failures"; cat "$out"/shard*/guest.log | grep -E '^(Failures|Failed)' || echo none
+echo "== kernel complaints"; grep -hE 'WARNING:|BUG:|KASAN|possible (circular|recursive)|suspicious RCU|INFO: task' "$out"/shard*/console.log | sort | uniq -c | head -40
