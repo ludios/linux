@@ -4528,6 +4528,9 @@ static int btrfs_unlink_subvol(struct btrfs_trans_handle *trans,
 
 	/* This needs to handle no-key deletions later on */
 
+	/* Log replay can't remove the entry, not even that of a placeholder. */
+	btrfs_record_snapshot_destroy(trans, dir);
+
 	if (btrfs_ino(inode) == BTRFS_FIRST_FREE_OBJECTID) {
 		objectid = btrfs_root_id(inode->root);
 	} else if (btrfs_ino(inode) == BTRFS_EMPTY_SUBVOL_DIR_OBJECTID) {
@@ -4760,8 +4763,6 @@ int btrfs_delete_subvolume(struct btrfs_inode *dir, struct dentry *dentry)
 	qgroup_reserved = 0;
 	trans->block_rsv = &block_rsv;
 	trans->bytes_reserved = block_rsv.size;
-
-	btrfs_record_snapshot_destroy(trans, dir);
 
 	ret = btrfs_unlink_subvol(trans, dir, dentry);
 	if (unlikely(ret)) {
