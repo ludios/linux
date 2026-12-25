@@ -930,7 +930,11 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 			return PTR_ERR(trans);
 		}
 		ret = btrfs_commit_transaction(trans);
-		WARN_ON(ret);
+		if (ret) {
+			/* As above.  On disk, the target isn't complete. */
+			mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
+			return ret;
+		}
 
 		/*
 		 * The target also gets a duplicate of every write to the
