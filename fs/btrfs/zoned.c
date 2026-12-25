@@ -2120,6 +2120,26 @@ static void btrfs_rewrite_logical_zoned(struct btrfs_ordered_extent *ordered,
 	write_unlock(&em_tree->lock);
 }
 
+/*
+ * For nodatasum I/O, the btrfs_ordered_sum structures were allocated by
+ * btrfs_alloc_dummy_sum() only to record the logical addresses and don't contain
+ * actual checksums.  Free them so that we don't attempt to log the csums later.
+ */
+static void free_dummy_sums(struct btrfs_ordered_extent *ordered)
+{
+	struct btrfs_inode *inode = ordered->inode;
+	struct btrfs_ordered_sum *sum;
+
+	if (!(inode->flags & BTRFS_INODE_NODATASUM) &&
+	    !test_bit(BTRFS_FS_STATE_NO_DATA_CSUMS, &inode->root->fs_info->fs_state))
+		return;
+
+	while ((sum = list_first_entry_or_null(&ordered->csum_list, typeof(*sum), list))) {
+		list_del(&sum->list);
+		kfree(sum);
+	}
+}
+
 static bool btrfs_zoned_split_ordered(struct btrfs_ordered_extent *ordered,
 				      u64 logical, u64 len)
 {
@@ -2134,6 +2154,7 @@ static bool btrfs_zoned_split_ordered(struct btrfs_ordered_extent *ordered,
 	if (IS_ERR(new))
 		return false;
 	new->disk_bytenr = logical;
+	free_dummy_sums(new);
 	btrfs_finish_one_ordered(new);
 	return true;
 }
@@ -2186,20 +2207,7 @@ void btrfs_finish_ordered_zoned(struct btrfs_ordered_extent *ordered)
 		btrfs_rewrite_logical_zoned(ordered, logical);
 
 out:
-	/*
-	 * If we end up here for nodatasum I/O, the btrfs_ordered_sum structures
-	 * were allocated by btrfs_alloc_dummy_sum only to record the logical
-	 * addresses and don't contain actual checksums.  We thus must free them
-	 * here so that we don't attempt to log the csums later.
-	 */
-	if ((inode->flags & BTRFS_INODE_NODATASUM) ||
-	    test_bit(BTRFS_FS_STATE_NO_DATA_CSUMS, &fs_info->fs_state)) {
-		while ((sum = list_first_entry_or_null(&ordered->csum_list,
-						       typeof(*sum), list))) {
-			list_del(&sum->list);
-			kfree(sum);
-		}
-	}
+	free_dummy_sums(ordered);
 }
 
 static bool check_bg_is_active(struct btrfs_eb_write_context *ctx,
