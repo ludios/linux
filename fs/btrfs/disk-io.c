@@ -4168,6 +4168,7 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 	int do_barriers;
 	int max_errors;
 	int total_errors = 0;
+	int nr_written = 0;
 
 	do_barriers = !btrfs_test_opt(fs_info, NOBARRIER);
 
@@ -4260,9 +4261,15 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 		ret = wait_dev_supers(dev, max_mirrors);
 		if (unlikely(ret))
 			total_errors++;
+		else if (!test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &dev->dev_state))
+			nr_written++;
 	}
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
-	if (unlikely(total_errors > max_errors)) {
+	/*
+	 * max_errors also counts missing and seed devices, which weren't
+	 * written to, so check that at least one device has the super block.
+	 */
+	if (unlikely(total_errors > max_errors || nr_written == 0)) {
 		btrfs_abort_transaction(trans, -EIO);
 		btrfs_err(fs_info, "%d errors while writing supers", total_errors);
 		return -EIO;
