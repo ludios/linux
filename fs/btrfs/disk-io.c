@@ -4402,6 +4402,14 @@ void __cold close_ctree(struct btrfs_fs_info *fs_info)
 	btrfs_flush_workqueue(fs_info->workers);
 
 	/*
+	 * The end_io functions of data bios run in this queue. After they have
+	 * finished an ordered extent, they can still hold the last reference on
+	 * it, and dropping that adds a delayed iput for the inode. They also
+	 * queue the work for the queues that we flush below.
+	 */
+	flush_workqueue(fs_info->endio_workers);
+
+	/*
 	 * When finishing a compressed write bio we schedule a work queue item
 	 * to finish an ordered extent - btrfs_finish_compressed_write_work()
 	 * calls btrfs_finish_ordered_extent() which in turns does a call to
