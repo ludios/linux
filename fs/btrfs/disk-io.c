@@ -3766,7 +3766,7 @@ fail:
 }
 ALLOW_ERROR_INJECTION(open_ctree, ERRNO);
 
-static void btrfs_end_super_write(struct bio *bio)
+static void end_super_write(struct bio *bio, bool primary)
 {
 	struct btrfs_device *device = bio->bi_private;
 	struct folio_iter fi;
@@ -3779,8 +3779,13 @@ static void btrfs_end_super_write(struct bio *bio)
 				blk_status_to_errno(bio->bi_status));
 			btrfs_dev_stat_inc_and_print(device,
 						     BTRFS_DEV_STAT_WRITE_ERRS);
-			/* Ensure failure if the primary sb fails. */
-			if (bio->bi_opf & REQ_FUA)
+			/*
+			 * Ensure failure if the primary sb fails. REQ_FUA
+			 * doesn't tell which one it is: it isn't set with
+			 * nobarrier, and the block layer clears it for devices
+			 * without a volatile write cache.
+			 */
+			if (primary)
 				atomic_add(BTRFS_SUPER_PRIMARY_WRITE_ERROR,
 					   &device->sb_write_errors);
 			else
@@ -3791,6 +3796,16 @@ static void btrfs_end_super_write(struct bio *bio)
 	}
 
 	bio_put(bio);
+}
+
+static void btrfs_end_super_write(struct bio *bio)
+{
+	end_super_write(bio, false);
+}
+
+static void btrfs_end_primary_super_write(struct bio *bio)
+{
+	end_super_write(bio, true);
 }
 
 /*
@@ -3821,6 +3836,7 @@ static int write_dev_supers(struct btrfs_device *device,
 	shash->tfm = fs_info->csum_shash;
 
 	for (i = 0; i < max_mirrors; i++) {
+		const int error = (i == 0) ? BTRFS_SUPER_PRIMARY_WRITE_ERROR : 1;
 		struct folio *folio;
 		struct bio *bio;
 		struct btrfs_super_block *disk_super;
@@ -3834,7 +3850,7 @@ static int write_dev_supers(struct btrfs_device *device,
 			btrfs_err(device->fs_info,
 			  "couldn't get super block location for mirror %d error %d",
 			  i, ret);
-			atomic_inc(&device->sb_write_errors);
+			atomic_add(error, &device->sb_write_errors);
 			continue;
 		}
 		if (bytenr + BTRFS_SUPER_INFO_SIZE > device->commit_total_bytes)
@@ -3853,7 +3869,7 @@ static int write_dev_supers(struct btrfs_device *device,
 			btrfs_err(device->fs_info,
 			  "couldn't get super block page for bytenr %llu error %ld",
 			  bytenr, PTR_ERR(folio));
-			atomic_inc(&device->sb_write_errors);
+			atomic_add(error, &device->sb_write_errors);
 			continue;
 		}
 
@@ -3871,7 +3887,8 @@ static int write_dev_supers(struct btrfs_device *device,
 				GFP_NOFS);
 		bio->bi_iter.bi_sector = bytenr >> SECTOR_SHIFT;
 		bio->bi_private = device;
-		bio->bi_end_io = btrfs_end_super_write;
+		bio->bi_end_io = (i == 0) ? btrfs_end_primary_super_write :
+					    btrfs_end_super_write;
 		bio_add_folio_nofail(bio, folio, BTRFS_SUPER_INFO_SIZE, offset);
 
 		/*
@@ -3997,6 +4014,18 @@ static bool wait_dev_flush(struct btrfs_device *device)
 }
 
 /*
+ * The target of a device replace isn't needed by the filesystem yet, and isn't
+ * in the number of devices either.  Its errors only make the replace fail.
+ */
+static void count_dev_error(struct btrfs_device *dev, int *errors)
+{
+	if (test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &dev->dev_state))
+		atomic64_inc(&dev->fs_info->dev_replace.num_write_errors);
+	else
+		(*errors)++;
+}
+
+/*
  * send an empty flush down to each device in parallel,
  * then wait for them
  */
@@ -4034,7 +4063,7 @@ static int barrier_all_devices(struct btrfs_fs_info *info)
 			continue;
 
 		if (wait_dev_flush(dev))
-			errors_wait++;
+			count_dev_error(dev, &errors_wait);
 	}
 
 	/*
@@ -4153,7 +4182,7 @@ int write_all_supers(struct btrfs_fs_info *fs_info, int max_mirrors)
 
 		ret = write_dev_supers(dev, sb, max_mirrors);
 		if (ret)
-			total_errors++;
+			count_dev_error(dev, &total_errors);
 	}
 	if (unlikely(total_errors > max_errors)) {
 		btrfs_err(fs_info, "%d errors while writing supers",
@@ -4177,7 +4206,7 @@ int write_all_supers(struct btrfs_fs_info *fs_info, int max_mirrors)
 
 		ret = wait_dev_supers(dev, max_mirrors);
 		if (ret)
-			total_errors++;
+			count_dev_error(dev, &total_errors);
 		else if (!test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &dev->dev_state))
 			nr_written++;
 	}
