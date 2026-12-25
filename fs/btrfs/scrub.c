@@ -1126,7 +1126,7 @@ skip:
 	sctx->stat.verify_errors += errors->nr_meta_errors +
 				    errors->nr_meta_gen_errors;
 	sctx->stat.uncorrectable_errors +=
-		bitmap_weight(&error_bitmap, stripe->nr_sectors);
+		bitmap_weight_and(&error_bitmap, &extent_bitmap, stripe->nr_sectors);
 	sctx->stat.corrected_errors += nr_repaired_sectors;
 	spin_unlock(&sctx->stat_lock);
 }
@@ -1155,6 +1155,8 @@ static void scrub_stripe_read_repair_worker(struct work_struct *work)
 	struct scrub_error_records errors = { 0 };
 	int num_copies = btrfs_num_copies(fs_info, stripe->bg->start,
 					  stripe->bg->length);
+	unsigned long has_extent;
+	unsigned long io_error;
 	unsigned long repaired;
 	unsigned long error;
 	int mirror;
@@ -1163,10 +1165,14 @@ static void scrub_stripe_read_repair_worker(struct work_struct *work)
 	ASSERT(stripe->mirror_num >= 1, "stripe->mirror_num=%d", stripe->mirror_num);
 
 	wait_scrub_stripe_io(stripe);
-	scrub_verify_one_stripe(stripe, scrub_bitmap_read_has_extent(stripe));
+	has_extent = scrub_bitmap_read_has_extent(stripe);
+	scrub_verify_one_stripe(stripe, has_extent);
 	/* Save the initial failed bitmap for later repair and report usage. */
 	errors.init_error_bitmap = scrub_bitmap_read_error(stripe);
-	errors.nr_io_errors = scrub_bitmap_weight_io_error(stripe);
+	/* The whole stripe is read, but only errors in sectors with an extent count. */
+	io_error = scrub_bitmap_read_io_error(stripe);
+	errors.nr_io_errors = bitmap_weight_and(&io_error, &has_extent,
+						stripe->nr_sectors);
 	errors.nr_csum_errors = scrub_bitmap_weight_csum_error(stripe);
 	errors.nr_meta_errors = scrub_bitmap_weight_meta_error(stripe);
 	errors.nr_meta_gen_errors = scrub_bitmap_weight_meta_gen_error(stripe);
