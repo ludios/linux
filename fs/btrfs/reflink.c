@@ -715,10 +715,15 @@ static int btrfs_extent_same_range(struct btrfs_inode *src, u64 loff, u64 len,
 	 * we are safe from concurrency with relocation of source extents
 	 * because we have already locked the inode's i_mmap_lock in exclusive
 	 * mode.
+	 * Take the invalidate lock first. A buffered read holds it, too, when it
+	 * waits for the range with a folio locked, and copy_inline_to_page()
+	 * may have to lock that folio while we hold the range.
 	 */
+	filemap_invalidate_lock(dst->vfs_inode.i_mapping);
 	btrfs_lock_extent(&dst->io_tree, dst_loff, end, &cached_state);
 	ret = btrfs_clone(src, dst, loff, len, ALIGN(len, bs), dst_loff, true);
 	btrfs_unlock_extent(&dst->io_tree, dst_loff, end, &cached_state);
+	filemap_invalidate_unlock(dst->vfs_inode.i_mapping);
 
 	btrfs_btree_balance_dirty(fs_info);
 
@@ -815,11 +820,16 @@ static noinline int btrfs_clone_files(struct file *file, struct file *file_src,
 	 * we are safe from concurrency with relocation of source extents
 	 * because we have already locked the inode's i_mmap_lock in exclusive
 	 * mode.
+	 * Take the invalidate lock first. A buffered read holds it, too, when it
+	 * waits for the range with a folio locked, and copy_inline_to_page()
+	 * may have to lock that folio while we hold the range.
 	 */
 	end = round_up(destoff + len, bs) - 1;
+	filemap_invalidate_lock(inode->vfs_inode.i_mapping);
 	btrfs_lock_extent(&inode->io_tree, destoff, end, &cached_state);
 	ret = btrfs_clone(src, inode, off, olen, len, destoff, false);
 	btrfs_unlock_extent(&inode->io_tree, destoff, end, &cached_state);
+	filemap_invalidate_unlock(inode->vfs_inode.i_mapping);
 	if (ret < 0)
 		return ret;
 
