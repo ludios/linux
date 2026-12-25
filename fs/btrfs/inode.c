@@ -9447,6 +9447,24 @@ static ssize_t btrfs_encoded_read_inline(
 	ram_bytes = btrfs_file_extent_ram_bytes(leaf, item);
 	ptr = btrfs_file_extent_inline_start(item);
 
+	/*
+	 * i_size can be past the end of the extent's data, for example after a
+	 * fallocate(). The rest of the block is a hole then.
+	 */
+	if (iocb->ki_pos >= extent_start + ram_bytes) {
+		count = min_t(u64, count,
+			      min_t(u64, start + fs_info->sectorsize,
+				    inode->vfs_inode.i_size) - iocb->ki_pos);
+		encoded->len = count;
+		encoded->unencoded_len = count;
+		btrfs_release_path(path);
+		btrfs_unlock_extent(io_tree, start, lockend, cached_state);
+		btrfs_inode_unlock(inode, BTRFS_ILOCK_SHARED);
+		*unlocked = true;
+		ret = iov_iter_zero(count, iter);
+		return ret == count ? ret : -EFAULT;
+	}
+
 	encoded->len = min_t(u64, extent_start + ram_bytes,
 			     inode->vfs_inode.i_size) - iocb->ki_pos;
 	ret = btrfs_encoded_io_compression_from_extent(fs_info,
