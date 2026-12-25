@@ -932,6 +932,13 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 		ret = btrfs_commit_transaction(trans);
 		WARN_ON(ret);
 
+		/*
+		 * The target also gets a duplicate of every write to the
+		 * source, and a slow device can take long to fail one.  Wait
+		 * for them, as num_write_errors is checked below.
+		 */
+		btrfs_wait_for_dev_io(fs_info);
+
 		/* Prevent write_all_supers() during the finishing procedure */
 		mutex_lock(&fs_devices->device_list_mutex);
 		/* Prevent new chunks being allocated on the source device */
@@ -946,9 +953,8 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 	}
 
 	/*
-	 * The scrub checks this after each block group that it copies, but the
-	 * target also gets a duplicate of every other write to the source.
-	 * A target that was unplugged may not have seen a write since.
+	 * The scrub checks this only after each block group that it copies.  A
+	 * target that was unplugged may not have seen a write since.
 	 */
 	if (!scrub_ret && (atomic64_read(&dev_replace->num_write_errors) > 0 ||
 			   test_bit(BTRFS_DEV_STATE_MISSING, &tgt_device->dev_state)))
