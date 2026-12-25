@@ -592,7 +592,7 @@ bool btrfs_finish_block_group_to_copy(struct btrfs_device *srcdev,
  * have to look up its checksums first, so don't hold chunk_mutex or any other
  * lock here that is taken with a tree block locked.
  */
-static void btrfs_wait_for_dev_io(struct btrfs_fs_info *fs_info)
+void btrfs_wait_for_dev_io(struct btrfs_fs_info *fs_info)
 {
 	synchronize_srcu(&fs_info->dev_replace.io_srcu);
 }
