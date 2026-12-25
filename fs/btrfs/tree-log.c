@@ -582,11 +582,29 @@ insert:
 	ret = btrfs_insert_empty_item(trans, root, wc->subvol_path, &wc->log_key, item_size);
 	wc->subvol_path->skip_release_on_error = false;
 
+	/*
+	 * The existing item and one with the new size don't fit in a leaf
+	 * together, so the leaf wasn't split. It may have other items too, and
+	 * then no room to extend the existing item, so replace that.
+	 */
+	if (ret == -EOVERFLOW) {
+		btrfs_release_path(wc->subvol_path);
+		ret = btrfs_search_slot(trans, root, &wc->log_key, wc->subvol_path, -1, 1);
+		if (ret > 0)
+			ret = -ENOENT;
+		if (ret == 0)
+			ret = btrfs_del_item(trans, root, wc->subvol_path);
+		btrfs_release_path(wc->subvol_path);
+		if (ret == 0)
+			ret = btrfs_insert_empty_item(trans, root, wc->subvol_path,
+						      &wc->log_key, item_size);
+	}
+
 	dst_eb = wc->subvol_path->nodes[0];
 	dst_slot = wc->subvol_path->slots[0];
 
 	/* make sure any existing item is the correct size */
-	if (ret == -EEXIST || ret == -EOVERFLOW) {
+	if (ret == -EEXIST) {
 		const u32 found_size = btrfs_item_size(dst_eb, dst_slot);
 
 		if (found_size > item_size)
