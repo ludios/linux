@@ -6135,10 +6135,12 @@ static struct dentry *btrfs_lookup(struct inode *dir, struct dentry *dentry,
 }
 
 /*
- * Find the highest existing sequence number in a directory and then set the
- * in-memory index_cnt variable to the first free sequence number.
+ * Set @index_cnt to the sequence number after the highest one in a directory, or
+ * to the first one if the directory is empty. With @commit_root, look at its last
+ * committed version.
  */
-static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
+static int btrfs_find_inode_index_count(struct btrfs_inode *inode,
+					bool commit_root, u64 *index_cnt)
 {
 	struct btrfs_root *root = inode->root;
 	struct btrfs_key key, found_key;
@@ -6153,6 +6155,10 @@ static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
 	path = btrfs_alloc_path();
 	if (!path)
 		return -ENOMEM;
+
+	path->search_commit_root = commit_root;
+	path->skip_locking = commit_root;
+	path->need_commit_sem = commit_root;
 
 	ret = btrfs_search_slot(NULL, root, &key, path, 0, 0);
 	if (ret < 0)
@@ -6171,7 +6177,7 @@ static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
 	}
 
 	if (path->slots[0] == 0) {
-		inode->index_cnt = BTRFS_DIR_START_INDEX;
+		*index_cnt = BTRFS_DIR_START_INDEX;
 		return 0;
 	}
 
@@ -6182,12 +6188,52 @@ static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
 
 	if (found_key.objectid != btrfs_ino(inode) ||
 	    found_key.type != BTRFS_DIR_INDEX_KEY) {
-		inode->index_cnt = BTRFS_DIR_START_INDEX;
+		*index_cnt = BTRFS_DIR_START_INDEX;
 		return 0;
 	}
 
-	inode->index_cnt = found_key.offset + 1;
+	*index_cnt = found_key.offset + 1;
 
+	return 0;
+}
+
+/*
+ * Find the highest existing sequence number in a directory and then set the
+ * in-memory index_cnt variable to the number after it.
+ *
+ * That must not be in use in the last committed version either, by an entry that
+ * was deleted since: log replay starts from there, and may add the entry that
+ * gets the number without deleting the old one.
+ */
+static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
+{
+	const struct btrfs_root *root = inode->root;
+	const u64 transid = btrfs_get_fs_generation(root->fs_info);
+	u64 committed_cnt;
+	bool same;
+	u64 cnt;
+	int ret;
+
+	/*
+	 * Usually nothing has changed in this transaction. And a subvolume that
+	 * was created in it has no committed version yet: its commit root is a
+	 * tree block that others may be modifying in place.
+	 */
+	same = inode->last_trans < transid ||
+	       btrfs_root_otransid(&root->root_item) == transid;
+
+	ret = btrfs_find_inode_index_count(inode, false, &cnt);
+	if (ret)
+		return ret;
+	if (same) {
+		inode->index_cnt = cnt;
+		return 0;
+	}
+	ret = btrfs_find_inode_index_count(inode, true, &committed_cnt);
+	if (ret)
+		return ret;
+
+	inode->index_cnt = max(cnt, committed_cnt);
 	return 0;
 }
 
