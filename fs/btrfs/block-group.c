@@ -3410,6 +3410,14 @@ int btrfs_start_dirty_block_groups(struct btrfs_trans_handle *trans)
 	struct list_head *io = &cur_trans->io_bgs;
 	int loops = 0;
 
+	/*
+	 * Before taking the block groups off the transaction's list, as we must
+	 * not lose them without aborting the transaction.
+	 */
+	path = btrfs_alloc_path();
+	if (!path)
+		return -ENOMEM;
+
 	spin_lock(&cur_trans->dirty_bgs_lock);
 	if (list_empty(&cur_trans->dirty_bgs)) {
 		spin_unlock(&cur_trans->dirty_bgs_lock);
@@ -3421,14 +3429,6 @@ int btrfs_start_dirty_block_groups(struct btrfs_trans_handle *trans)
 again:
 	/* Make sure all the block groups on our dirty list actually exist */
 	btrfs_create_pending_block_groups(trans);
-
-	if (!path) {
-		path = btrfs_alloc_path();
-		if (!path) {
-			ret = -ENOMEM;
-			goto out;
-		}
-	}
 
 	/*
 	 * cache_write_mutex is here only to save us from balance or automatic
