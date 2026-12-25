@@ -619,7 +619,9 @@ static int iomap_dio_iter(struct iomap_iter *iter, struct iomap_dio *dio)
  * pages can be faulted in and the request resumed with @done_before set to the
  * number of bytes previously transferred.  The request will then complete with
  * the correct total number of bytes transferred; this is essential for
- * completing partial requests asynchronously.
+ * completing partial requests asynchronously.  With IOMAP_DIO_PARTIAL, a write
+ * beyond EOF also returns a partial result if it gets any other error after
+ * preparing a transfer.
  *
  * Returns -ENOTBLK In case of a page invalidation invalidation failure for
  * writes.  The callers needs to fall back to buffered I/O in this case.
@@ -779,6 +781,20 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 	if (ret == -EFAULT && dio->size && (dio_flags & IOMAP_DIO_PARTIAL)) {
 		if (!(iocb->ki_flags & IOCB_NOWAIT))
 			wait_for_completion = true;
+		ret = 0;
+	}
+
+	/*
+	 * If part of a write beyond EOF was submitted before an error, the file
+	 * system may have moved i_size over that part already.  So return the
+	 * short count for any error: a caller that gets the error would write
+	 * the data again, and an append would then put it after the first copy.
+	 * Wait even with IOCB_NOWAIT, as io_uring only writes the rest after a
+	 * synchronous short count.
+	 */
+	if (ret < 0 && dio->size && (dio_flags & IOMAP_DIO_PARTIAL) &&
+	    iov_iter_rw(iter) == WRITE && iomi.pos > dio->i_size) {
+		wait_for_completion = true;
 		ret = 0;
 	}
 
