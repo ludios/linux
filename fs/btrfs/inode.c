@@ -10757,6 +10757,25 @@ static bool btrfs_data_dirty_folio(struct address_space *mapping,
 				    round_up(i_size_read(&inode->vfs_inode),
 					     fs_info->sectorsize));
 
+	/*
+	 * A clean folio can have lost its private data and stayed in the page
+	 * cache: a folio split, a partial truncation or reclaim calls
+	 * ->release_folio(), and then gives up on the folio because of the
+	 * reference of whoever is dirtying it now.  Writeback needs the private
+	 * data back.  There can't be a dirty PTE then, so the caller holds the
+	 * folio lock and we can sleep.
+	 */
+	if (unlikely(!folio_test_private(folio))) {
+		void *private = (void *)EXTENT_FOLIO_PRIVATE;
+
+		ASSERT(folio_test_locked(folio));
+		if (btrfs_is_subpage(fs_info, folio))
+			private = btrfs_alloc_folio_state(fs_info, folio_size(folio),
+							  BTRFS_SUBPAGE_DATA,
+							  GFP_NOFS | __GFP_NOFAIL);
+		folio_attach_private(folio, private);
+	}
+
 	if (range_end > page_start)
 		btrfs_folio_set_fixup_dirty(fs_info, folio, page_start,
 					    range_end - page_start);
