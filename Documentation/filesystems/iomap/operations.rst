@@ -475,6 +475,8 @@ following values:
    If the caller decides to retry the operation, it should pass the
    accumulated return values of all previous calls as the
    ``done_before`` parameter to the next call.
+   A write beyond EOF also returns the progress that it has made if it
+   gets any other error.
 
 These ``struct kiocb`` flags are significant for direct I/O with iomap:
 

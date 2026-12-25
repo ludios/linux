@@ -660,7 +660,8 @@ struct iomap_dio_ops {
 /*
  * When a page fault occurs, return a partial synchronous result and allow
  * the caller to retry the rest of the operation after dealing with the page
- * fault.
+ * fault.  A write beyond EOF also returns a partial result for any other error
+ * that it gets after submitting a part of the data.
  */
 #define IOMAP_DIO_PARTIAL		(1 << 2)
 
