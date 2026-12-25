@@ -975,6 +975,16 @@ error:
 		up_write(&dev_replace->rwsem);
 		mutex_unlock(&fs_info->chunk_mutex);
 		mutex_unlock(&fs_devices->device_list_mutex);
+
+		/*
+		 * Commit the new state now. The next transaction may never
+		 * come, and with the old state on disk, the filesystem doesn't
+		 * mount without the target.
+		 */
+		trans = btrfs_start_transaction(root, 0);
+		if (!IS_ERR(trans))
+			btrfs_commit_transaction(trans);
+
 		btrfs_rm_dev_replace_blocked(fs_info);
 		if (tgt_device)
 			btrfs_destroy_dev_replace_tgtdev(tgt_device, true);
