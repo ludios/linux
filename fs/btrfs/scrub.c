@@ -2958,7 +2958,11 @@ int scrub_enumerate_chunks(struct scrub_ctx *sctx,
 
 		ret = scrub_chunk(sctx, cache, scrub_dev, found_key.offset,
 				  dev_extent_len);
-		if (sctx->is_dev_replace) {
+		/*
+		 * If a replace was interrupted here, it must copy this block
+		 * group again when it resumes.
+		 */
+		if (sctx->is_dev_replace && !ret) {
 			if (!btrfs_finish_block_group_to_copy(dev_replace->srcdev,
 							      cache, found_key.offset))
 				ro_set = 0;
