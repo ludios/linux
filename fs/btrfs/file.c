@@ -2222,94 +2222,27 @@ static int find_first_non_hole(struct btrfs_inode *inode, u64 *start, u64 *len)
 	return ret;
 }
 
-/*
- * Check if there is no folio in the range.
- *
- * We cannot utilize filemap_range_has_page() in a filemap with large folios
- * as we can hit the following false positive:
- *
- *        start                            end
- *        |                                |
- *  |//|//|//|//|  |  |  |  |  |  |  |  |//|//|
- *   \         /                         \   /
- *    Folio A                            Folio B
- *
- * That large folio A and B cover the start and end indexes.
- * In that case filemap_range_has_page() will always return true, but the above
- * case is fine for btrfs_punch_hole_lock_range() usage.
- *
- * So here we only ensure that no other folios is in the range, excluding the
- * head/tail large folio.
- */
-static bool check_range_has_page(struct inode *inode, u64 start, u64 end)
-{
-	struct folio_batch fbatch;
-	bool ret = false;
-	/*
-	 * For subpage case, if the range is not at page boundary, we could
-	 * have pages at the leading/tailing part of the range.
-	 * This could lead to dead loop since filemap_range_has_page()
-	 * will always return true.
-	 * So here we need to do extra page alignment for
-	 * filemap_range_has_page().
-	 *
-	 * And do not decrease page_lockend right now, as it can be 0.
-	 */
-	const u64 page_lockstart = round_up(start, PAGE_SIZE);
-	const u64 page_lockend = round_down(end + 1, PAGE_SIZE);
-	const pgoff_t start_index = page_lockstart >> PAGE_SHIFT;
-	const pgoff_t end_index = (page_lockend - 1) >> PAGE_SHIFT;
-	pgoff_t tmp = start_index;
-	int found_folios;
-
-	/* The same page or adjacent pages. */
-	if (page_lockend <= page_lockstart)
-		return false;
-
-	folio_batch_init(&fbatch);
-	found_folios = filemap_get_folios(inode->i_mapping, &tmp, end_index, &fbatch);
-	for (int i = 0; i < found_folios; i++) {
-		struct folio *folio = fbatch.folios[i];
-
-		/* A large folio begins before the start. Not a target. */
-		if (folio->index < start_index)
-			continue;
-		/* A large folio extends beyond the end. Not a target. */
-		if (folio_next_index(folio) > end_index)
-			continue;
-		/* A folio doesn't cover the head/tail index. Found a target. */
-		ret = true;
-		break;
-	}
-	folio_batch_release(&fbatch);
-	return ret;
-}
-
 static void btrfs_punch_hole_lock_range(struct inode *inode,
 					const u64 lockstart, const u64 lockend,
 					struct extent_state **cached_state)
 {
-	while (1) {
-		truncate_pagecache_range(inode, lockstart, lockend);
-
-		btrfs_lock_extent(&BTRFS_I(inode)->io_tree, lockstart, lockend,
-				  cached_state);
-		/*
-		 * We can't have ordered extents in the range, nor dirty/writeback
-		 * pages, because we have locked the inode's VFS lock in exclusive
-		 * mode, we have locked the inode's i_mmap_lock in exclusive mode,
-		 * we have flushed all delalloc in the range and we have waited
-		 * for any ordered extents in the range to complete.
-		 * We can race with anyone reading pages from this range, so after
-		 * locking the range check if we have pages in the range, and if
-		 * we do, unlock the range and retry.
-		 */
-		if (!check_range_has_page(inode, lockstart, lockend))
-			break;
-
-		btrfs_unlock_extent(&BTRFS_I(inode)->io_tree, lockstart, lockend,
-				    cached_state);
-	}
+	/*
+	 * We can't have ordered extents in the range, nor dirty/writeback
+	 * pages, because we have locked the inode's VFS lock in exclusive mode,
+	 * we have locked the inode's i_mmap_lock in exclusive mode, we have
+	 * flushed all delalloc in the range and we have waited for any ordered
+	 * extents in the range to complete.
+	 * Buffered reads and page faults add folios to the page cache only with
+	 * the invalidate lock held in shared mode, and they wait for the extent
+	 * range lock before they read. So hold the invalidate lock until we have
+	 * locked the range, otherwise they could bring back the old data after
+	 * we have removed it.
+	 */
+	filemap_invalidate_lock(inode->i_mapping);
+	truncate_pagecache_range(inode, lockstart, lockend);
+	btrfs_lock_extent(&BTRFS_I(inode)->io_tree, lockstart, lockend,
+			  cached_state);
+	filemap_invalidate_unlock(inode->i_mapping);
 
 	btrfs_assert_inode_range_clean(BTRFS_I(inode), lockstart, lockend);
 }
