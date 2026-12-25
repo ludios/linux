@@ -4139,7 +4139,8 @@ static int barrier_all_devices(struct btrfs_fs_info *info)
 		if (test_bit(BTRFS_DEV_STATE_MISSING, &dev->dev_state))
 			continue;
 		if (unlikely(!dev->bdev)) {
-			errors_wait++;
+			if (!test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &dev->dev_state))
+				errors_wait++;
 			continue;
 		}
 		if (!test_bit(BTRFS_DEV_STATE_IN_FS_METADATA, &dev->dev_state) ||
@@ -4238,7 +4239,9 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 
 	list_for_each_entry(dev, head, dev_list) {
 		if (unlikely(!dev->bdev)) {
-			total_errors++;
+			/* A replace target isn't one of the devices we need. */
+			if (!test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &dev->dev_state))
+				total_errors++;
 			continue;
 		}
 		if (!test_bit(BTRFS_DEV_STATE_IN_FS_METADATA, &dev->dev_state) ||
