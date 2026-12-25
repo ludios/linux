@@ -1281,6 +1281,19 @@ int btrfs_resume_dev_replace_async(struct btrfs_fs_info *fs_info)
 			return PTR_ERR(trans);
 		return btrfs_commit_transaction(trans);
 	}
+	/*
+	 * The block groups that still have to be copied are only marked in
+	 * memory, and the target's zones of one that was copied in part would
+	 * have to be reset.
+	 */
+	if (btrfs_is_zoned(fs_info)) {
+		btrfs_warn(fs_info,
+"cannot continue dev_replace on a zoned filesystem, cancel it and start it again");
+		dev_replace->replace_state =
+					BTRFS_IOCTL_DEV_REPLACE_STATE_SUSPENDED;
+		up_write(&dev_replace->rwsem);
+		return 0;
+	}
 	up_write(&dev_replace->rwsem);
 
 	/*
