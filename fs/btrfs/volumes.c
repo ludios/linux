@@ -9070,7 +9070,7 @@ static void map_raid56_repair_block(struct btrfs_io_context *bioc,
  *
  * Callers should ensure:
  *
- * - Call btrfs_bio_counter_inc_blocked() first
+ * - Call btrfs_dev_io_start() first
  * - The range does not cross stripe boundary
  * - Has a valid @mirror_num passed in.
  */

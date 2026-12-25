@@ -2094,6 +2094,7 @@ static int scrub_raid56_cached_parity(struct scrub_ctx *sctx,
 	struct bio bio;
 	const int data_stripes = nr_data_stripes(map);
 	u64 length = btrfs_stripe_nr_to_offset(data_stripes);
+	int dev_io_idx;
 	int ret;
 
 	bio_init(&bio, NULL, NULL, 0, REQ_OP_READ);
@@ -2101,7 +2102,7 @@ static int scrub_raid56_cached_parity(struct scrub_ctx *sctx,
 	bio.bi_private = &io_done;
 	bio.bi_end_io = raid56_scrub_wait_endio;
 
-	btrfs_bio_counter_inc_blocked(fs_info);
+	dev_io_idx = btrfs_dev_io_start(fs_info);
 	ret = btrfs_map_block(fs_info, BTRFS_MAP_WRITE, full_stripe_start,
 			      &length, &bioc, NULL, NULL);
 	if (ret < 0)
@@ -2126,7 +2127,7 @@ static int scrub_raid56_cached_parity(struct scrub_ctx *sctx,
 	wait_for_completion_io(&io_done);
 	ret = blk_status_to_errno(bio.bi_status);
 out:
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_dev_io_end(fs_info, dev_io_idx);
 	bio_uninit(&bio);
 	return ret;
 }

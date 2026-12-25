@@ -1246,7 +1246,8 @@ void btrfs_free_fs_info(struct btrfs_fs_info *fs_info)
 	if (percpu_counter_initialized(em_counter))
 		ASSERT(percpu_counter_sum_positive(em_counter) == 0);
 	percpu_counter_destroy(em_counter);
-	percpu_counter_destroy(&fs_info->dev_replace.bio_counter);
+	if (fs_info->dev_replace.io_srcu_initialized)
+		cleanup_srcu_struct(&fs_info->dev_replace.io_srcu);
 	btrfs_free_stripe_hash_table(fs_info);
 	btrfs_free_ref_cache(fs_info);
 	kfree(fs_info->balance_ctl);
@@ -1962,7 +1963,6 @@ static void btrfs_init_dev_replace_locks(struct btrfs_fs_info *fs_info)
 {
 	mutex_init(&fs_info->dev_replace.lock_finishing_cancel_unmount);
 	init_rwsem(&fs_info->dev_replace.rwsem);
-	init_waitqueue_head(&fs_info->dev_replace.replace_wait);
 }
 
 static void btrfs_init_qgroup(struct btrfs_fs_info *fs_info)
@@ -2982,10 +2982,10 @@ static int init_mount_fs_info(struct btrfs_fs_info *fs_info, struct super_block 
 	if (ret)
 		return ret;
 
-	ret = percpu_counter_init(&fs_info->dev_replace.bio_counter, 0,
-			GFP_KERNEL);
+	ret = init_srcu_struct(&fs_info->dev_replace.io_srcu);
 	if (ret)
 		return ret;
+	fs_info->dev_replace.io_srcu_initialized = true;
 
 	btrfs_init_delayed_root(&fs_info->delayed_root);
 

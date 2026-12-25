@@ -1424,6 +1424,7 @@ out:
 int btrfs_discard_extent(struct btrfs_fs_info *fs_info, u64 bytenr,
 			 u64 num_bytes, u64 *actual_bytes, bool do_remap)
 {
+	int dev_io_idx;
 	int ret = 0;
 	u64 discarded_bytes = 0;
 	u64 end = bytenr + num_bytes;
@@ -1433,7 +1434,7 @@ int btrfs_discard_extent(struct btrfs_fs_info *fs_info, u64 bytenr,
 	 * Avoid races with device replace and make sure the devices in the
 	 * stripes don't go away while we are discarding.
 	 */
-	btrfs_bio_counter_inc_blocked(fs_info);
+	dev_io_idx = btrfs_dev_io_start(fs_info);
 	while (cur < end) {
 		struct btrfs_discard_stripe *stripes;
 		unsigned int num_stripes;
@@ -1480,7 +1481,7 @@ int btrfs_discard_extent(struct btrfs_fs_info *fs_info, u64 bytenr,
 			break;
 		cur += num_bytes;
 	}
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_dev_io_end(fs_info, dev_io_idx);
 	if (actual_bytes)
 		*actual_bytes = discarded_bytes;
 	return ret;

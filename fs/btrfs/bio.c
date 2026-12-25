@@ -362,14 +362,19 @@ static struct workqueue_struct *btrfs_end_io_wq(const struct btrfs_fs_info *fs_i
 static void simple_end_io_work(struct work_struct *work)
 {
 	struct btrfs_bio *bbio = container_of(work, struct btrfs_bio, end_io_work);
+	struct btrfs_fs_info *fs_info = bbio->inode->root->fs_info;
 	struct bio *bio = &bbio->bio;
+	const int dev_io_idx = bbio->dev_io_idx;
 
-	if (bio_op(bio) == REQ_OP_READ) {
-		/* Metadata reads are checked and repaired by the submitter. */
-		if (is_data_bbio(bbio))
-			return btrfs_check_read_bio(bbio, bbio->bio.bi_private);
-		return btrfs_bio_end_io(bbio, bbio->bio.bi_status);
+	/* Metadata reads are checked and repaired by the submitter. */
+	if (bio_op(bio) == REQ_OP_READ && is_data_bbio(bbio)) {
+		/* This may count an error of the device, and free the bbio. */
+		btrfs_check_read_bio(bbio, bio->bi_private);
+		btrfs_dev_io_end(fs_info, dev_io_idx);
+		return;
 	}
+
+	btrfs_dev_io_end(fs_info, dev_io_idx);
 	if (bio_is_zone_append(bio) && !bio->bi_status)
 		btrfs_record_physical_zoned(bbio);
 	btrfs_bio_end_io(bbio, bbio->bio.bi_status);
@@ -380,8 +385,6 @@ static void btrfs_simple_end_io(struct bio *bio)
 	struct btrfs_bio *bbio = btrfs_bio(bio);
 	struct btrfs_device *dev = bio->bi_private;
 	struct btrfs_fs_info *fs_info = bbio->inode->root->fs_info;
-
-	btrfs_bio_counter_dec(fs_info);
 
 	if (bio->bi_status)
 		btrfs_log_dev_io_error(bio, dev);
@@ -398,7 +401,7 @@ static void btrfs_raid56_end_io(struct bio *bio)
 	/* RAID56 endio is always handled in workqueue. */
 	ASSERT(in_task());
 
-	btrfs_bio_counter_dec(bioc->fs_info);
+	btrfs_dev_io_end(bioc->fs_info, bbio->dev_io_idx);
 	bbio->mirror_num = bioc->mirror_num;
 	if (bio_op(bio) == REQ_OP_READ && is_data_bbio(bbio))
 		btrfs_check_read_bio(bbio, NULL);
@@ -415,12 +418,12 @@ static void orig_write_end_io_work(struct work_struct *work)
 	struct btrfs_io_stripe *stripe = bio->bi_private;
 	struct btrfs_io_context *bioc = stripe->bioc;
 
-	btrfs_bio_counter_dec(bioc->fs_info);
-
 	if (bio->bi_status) {
 		atomic_inc(&bioc->error);
 		btrfs_log_dev_io_error(bio, stripe->dev);
 	}
+
+	btrfs_dev_io_end(bioc->fs_info, bbio->dev_io_idx);
 
 	/*
 	 * Only send an error to the higher layers if it is beyond the tolerance
@@ -641,7 +644,8 @@ static void run_one_async_done(struct btrfs_work *work, bool do_free)
 	/* If an error occurred we just want to clean up the bio and move on. */
 	if (bio->bi_status) {
 		btrfs_put_bioc(async->bioc);
-		btrfs_bio_counter_dec(async->bbio->inode->root->fs_info);
+		btrfs_dev_io_end(async->bbio->inode->root->fs_info,
+				 async->bbio->dev_io_idx);
 		btrfs_bio_end_io(async->bbio, bio->bi_status);
 		return;
 	}
@@ -744,6 +748,7 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
 	struct btrfs_io_context *bioc = NULL;
 	struct btrfs_io_stripe smap;
 	blk_status_t status;
+	int dev_io_idx;
 	int ret;
 
 	if (bbio->is_scrub || btrfs_is_data_reloc_root(inode->root))
@@ -751,12 +756,12 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
 	else
 		smap.rst_search_commit_root = false;
 
-	btrfs_bio_counter_inc_blocked(fs_info);
+	dev_io_idx = btrfs_dev_io_start(fs_info);
 	ret = btrfs_map_block(fs_info, btrfs_op(bio), logical, &map_length,
 			      &bioc, &smap, &mirror_num);
 	if (ret) {
 		status = errno_to_blk_status(ret);
-		btrfs_bio_counter_dec(fs_info);
+		btrfs_dev_io_end(fs_info, dev_io_idx);
 		goto end_bbio;
 	}
 
@@ -781,12 +786,13 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
 		if (IS_ERR(split)) {
 			status = errno_to_blk_status(PTR_ERR(split));
 			btrfs_put_bioc(bioc);
-			btrfs_bio_counter_dec(fs_info);
+			btrfs_dev_io_end(fs_info, dev_io_idx);
 			goto end_bbio;
 		}
 		bbio = split;
 		bio = &bbio->bio;
 	}
+	bbio->dev_io_idx = dev_io_idx;
 
 	/*
 	 * Save the iter for the end_io handler and preload the checksums for
@@ -842,7 +848,7 @@ done:
 
 fail:
 	btrfs_put_bioc(bioc);
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_dev_io_end(fs_info, dev_io_idx);
 	/*
 	 * We have split the original bbio, now we have to end both the current
 	 * @bbio and remaining one, as the remaining one will never be submitted.
@@ -926,6 +932,7 @@ int btrfs_repair_bbio_failure(struct btrfs_bio *bbio, const struct bvec_iter *or
 	const u64 fileoff = bbio->file_offset +
 			    ((iter.bi_sector - bbio->saved_iter.bi_sector) << SECTOR_SHIFT);
 	u32 cur = 0;
+	int dev_io_idx;
 	int ret = 0;
 
 	BUG_ON(!mirror_num);
@@ -955,15 +962,15 @@ int btrfs_repair_bbio_failure(struct btrfs_bio *bbio, const struct bvec_iter *or
 	 * associated to its stripes that don't go away while we are doing the
 	 * read repair operation.
 	 */
-	btrfs_bio_counter_inc_blocked(fs_info);
+	dev_io_idx = btrfs_dev_io_start(fs_info);
 	ret = btrfs_map_repair_block(fs_info, &smap, logical, length, mirror_num);
 	if (ret < 0)
-		goto out_counter_dec;
+		goto out_end_io;
 
 	if (unlikely(!smap.dev->bdev ||
 		     !test_bit(BTRFS_DEV_STATE_WRITEABLE, &smap.dev->dev_state))) {
 		ret = -EIO;
-		goto out_counter_dec;
+		goto out_end_io;
 	}
 
 	repair_bio = bio_alloc(smap.dev->bdev, max(1, length >> PAGE_SHIFT),
@@ -985,7 +992,7 @@ int btrfs_repair_bbio_failure(struct btrfs_bio *bbio, const struct bvec_iter *or
 	if (ret) {
 		/* try to remap that extent elsewhere? */
 		btrfs_dev_stat_inc_and_print(smap.dev, BTRFS_DEV_STAT_WRITE_ERRS);
-		goto out_counter_dec;
+		goto out_end_io;
 	}
 
 	btrfs_info_rl(fs_info,
@@ -995,8 +1002,8 @@ int btrfs_repair_bbio_failure(struct btrfs_bio *bbio, const struct bvec_iter *or
 			     smap.physical >> SECTOR_SHIFT);
 	ret = 0;
 
-out_counter_dec:
-	btrfs_bio_counter_dec(fs_info);
+out_end_io:
+	btrfs_dev_io_end(fs_info, dev_io_idx);
 	return ret;
 }
 
@@ -1018,7 +1025,7 @@ void btrfs_submit_repair_write(struct btrfs_bio *bbio, int mirror_num, bool dev_
 	ASSERT(!is_data_inode(bbio->inode));
 	ASSERT(bbio->is_scrub);
 
-	btrfs_bio_counter_inc_blocked(fs_info);
+	bbio->dev_io_idx = btrfs_dev_io_start(fs_info);
 	ret = btrfs_map_repair_block(fs_info, &smap, logical, length, mirror_num);
 	if (ret < 0)
 		goto fail;
@@ -1034,7 +1041,7 @@ fail:
 	/* No device sees this bio, so btrfs_log_dev_io_error() won't count it. */
 	if (dev_replace)
 		atomic64_inc(&fs_info->dev_replace.num_write_errors);
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_dev_io_end(fs_info, bbio->dev_io_idx);
 	btrfs_bio_end_io(bbio, errno_to_blk_status(ret));
 }
 

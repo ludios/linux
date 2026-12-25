@@ -586,6 +586,17 @@ bool btrfs_finish_block_group_to_copy(struct btrfs_device *srcdev,
 	return true;
 }
 
+/*
+ * Wait for all IO that may still use a device which is no longer in the chunk
+ * maps or in fs_info->dev_replace, before that device is freed.  Such IO may
+ * have to look up its checksums first, so don't hold chunk_mutex or any other
+ * lock here that is taken with a tree block locked.
+ */
+static void btrfs_wait_for_dev_io(struct btrfs_fs_info *fs_info)
+{
+	synchronize_srcu(&fs_info->dev_replace.io_srcu);
+}
+
 static int btrfs_dev_replace_start(struct btrfs_fs_info *fs_info,
 		const char *tgtdev_name, u64 srcdevid, const char *srcdev_name,
 		int read_src)
@@ -702,6 +713,7 @@ static int btrfs_dev_replace_start(struct btrfs_fs_info *fs_info,
 		dev_replace->srcdev = NULL;
 		dev_replace->tgtdev = NULL;
 		up_write(&dev_replace->rwsem);
+		btrfs_wait_for_dev_io(fs_info);
 		goto leave;
 	}
 
@@ -770,25 +782,6 @@ int btrfs_dev_replace_by_ioctl(struct btrfs_fs_info *fs_info,
 		return 0;
 
 	return ret;
-}
-
-/*
- * blocked until all in-flight bios operations are finished.
- */
-static void btrfs_rm_dev_replace_blocked(struct btrfs_fs_info *fs_info)
-{
-	set_bit(BTRFS_FS_STATE_DEV_REPLACING, &fs_info->fs_state);
-	wait_event(fs_info->dev_replace.replace_wait, !percpu_counter_sum(
-		   &fs_info->dev_replace.bio_counter));
-}
-
-/*
- * we have removed target device, it is safe to allow new bios request.
- */
-static void btrfs_rm_dev_replace_unblocked(struct btrfs_fs_info *fs_info)
-{
-	clear_bit(BTRFS_FS_STATE_DEV_REPLACING, &fs_info->fs_state);
-	wake_up(&fs_info->dev_replace.replace_wait);
 }
 
 /*
@@ -985,13 +978,12 @@ error:
 		if (!IS_ERR(trans))
 			btrfs_commit_transaction(trans);
 
-		btrfs_rm_dev_replace_blocked(fs_info);
+		btrfs_wait_for_dev_io(fs_info);
 		if (tgt_device)
 			btrfs_destroy_dev_replace_tgtdev(tgt_device, true);
 		/* The source stays a member; re-allow freezing it. */
 		if (src_device->bdev)
 			bdev_allow_freeze(src_device->bdev);
-		btrfs_rm_dev_replace_unblocked(fs_info);
 		mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
 
 		return scrub_ret;
@@ -1021,11 +1013,8 @@ error:
 
 	dev_replace->replace_task = NULL;
 	up_write(&dev_replace->rwsem);
-	btrfs_rm_dev_replace_blocked(fs_info);
 
 	btrfs_rm_dev_replace_remove_srcdev(src_device);
-
-	btrfs_rm_dev_replace_unblocked(fs_info);
 
 	/*
 	 * Increment dev_stats_ccnt so that btrfs_run_dev_stats() will
@@ -1061,6 +1050,7 @@ error:
 		btrfs_commit_transaction(trans);
 	}
 
+	btrfs_wait_for_dev_io(fs_info);
 	mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
 
 	/* The target is now a member; the source is freed (allow + release). */
@@ -1193,6 +1183,7 @@ int btrfs_dev_replace_cancel(struct btrfs_fs_info *fs_info)
 			btrfs_dev_name(src_device), src_device->devid,
 			btrfs_dev_name(tgt_device));
 
+		btrfs_wait_for_dev_io(fs_info);
 		/* A suspended replace never re-denied freezing; do not allow. */
 		if (tgt_device)
 			btrfs_destroy_dev_replace_tgtdev(tgt_device, false);
@@ -1369,23 +1360,17 @@ bool __pure btrfs_dev_replace_is_ongoing(struct btrfs_dev_replace *dev_replace)
 	return true;
 }
 
-void btrfs_bio_counter_sub(struct btrfs_fs_info *fs_info, s64 amount)
+/*
+ * Must be called before looking up the devices for an IO, and its result passed
+ * to btrfs_dev_io_end() after the last use of these devices, which may happen in
+ * another context. Never waits.
+ */
+int btrfs_dev_io_start(struct btrfs_fs_info *fs_info)
 {
-	percpu_counter_sub(&fs_info->dev_replace.bio_counter, amount);
-	cond_wake_up_nomb(&fs_info->dev_replace.replace_wait);
+	return srcu_down_read(&fs_info->dev_replace.io_srcu);
 }
 
-void btrfs_bio_counter_inc_blocked(struct btrfs_fs_info *fs_info)
+void btrfs_dev_io_end(struct btrfs_fs_info *fs_info, int idx)
 {
-	while (1) {
-		percpu_counter_inc(&fs_info->dev_replace.bio_counter);
-		if (likely(!test_bit(BTRFS_FS_STATE_DEV_REPLACING,
-				     &fs_info->fs_state)))
-			break;
-
-		btrfs_bio_counter_dec(fs_info);
-		wait_event(fs_info->dev_replace.replace_wait,
-			   !test_bit(BTRFS_FS_STATE_DEV_REPLACING,
-				     &fs_info->fs_state));
-	}
+	srcu_up_read(&fs_info->dev_replace.io_srcu, idx);
 }

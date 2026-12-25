@@ -76,6 +76,8 @@ struct btrfs_bio {
 	void *private;
 
 	atomic_t pending_ios;
+	/* From btrfs_dev_io_start(), valid while the bio uses the devices. */
+	int dev_io_idx;
 	u16 mirror_num;
 
 	/* Save the first error status of split bio. */

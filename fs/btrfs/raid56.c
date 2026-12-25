@@ -2570,7 +2570,7 @@ static void rmw_rbio_work_locked(struct work_struct *work)
 /*
  * The following code is used to scrub/replace the parity stripe
  *
- * Caller must have already increased bio_counter for getting @bioc.
+ * Caller must have called btrfs_dev_io_start() before getting @bioc.
  *
  * Note: We need make sure all the pages that add into the scrub/replace
  * raid bio are correct and not be changed during the scrub/replace. That
