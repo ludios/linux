@@ -2420,6 +2420,7 @@ int btrfs_rm_device(struct btrfs_fs_info *fs_info,
 	struct btrfs_fs_devices *fs_devices = fs_info->fs_devices;
 	struct btrfs_chunk_map *map;
 	u64 num_devices;
+	bool is_replace_source;
 	int ret = 0;
 
 	if (btrfs_fs_incompat(fs_info, EXTENT_TREE_V2)) {
@@ -2456,6 +2457,17 @@ int btrfs_rm_device(struct btrfs_fs_info *fs_info,
 
 	if (test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &device->dev_state))
 		return BTRFS_ERROR_DEV_TGT_REPLACE;
+
+	/* A suspended replace isn't an exclusive operation, but keeps its source. */
+	down_read(&fs_info->dev_replace.rwsem);
+	is_replace_source = (device == fs_info->dev_replace.srcdev);
+	up_read(&fs_info->dev_replace.rwsem);
+	if (is_replace_source) {
+		btrfs_warn(fs_info,
+	"cannot remove device %s (devid %llu), it is the source of a suspended device replace, cancel that first",
+			   btrfs_dev_name(device), device->devid);
+		return BTRFS_ERROR_DEV_EXCL_RUN_IN_PROGRESS;
+	}
 
 	if (test_bit(BTRFS_DEV_STATE_WRITEABLE, &device->dev_state) &&
 	    fs_info->fs_devices->rw_devices == 1)

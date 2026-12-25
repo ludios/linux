@@ -1204,6 +1204,11 @@ int btrfs_dev_replace_cancel(struct btrfs_fs_info *fs_info)
 		result = BTRFS_IOCTL_DEV_REPLACE_RESULT_NO_ERROR;
 		tgt_device = dev_replace->tgtdev;
 		src_device = dev_replace->srcdev;
+		btrfs_info(fs_info,
+		"suspended dev_replace from %s (devid %llu) to %s canceled",
+			btrfs_dev_name(src_device), src_device->devid,
+			btrfs_dev_name(tgt_device));
+		/* From here on, the source can be removed, and freed. */
 		dev_replace->tgtdev = NULL;
 		dev_replace->srcdev = NULL;
 		dev_replace->replace_state =
@@ -1223,11 +1228,6 @@ int btrfs_dev_replace_cancel(struct btrfs_fs_info *fs_info)
 		}
 		ret = btrfs_commit_transaction(trans);
 		WARN_ON(ret);
-
-		btrfs_info(fs_info,
-		"suspended dev_replace from %s (devid %llu) to %s canceled",
-			btrfs_dev_name(src_device), src_device->devid,
-			btrfs_dev_name(tgt_device));
 
 		btrfs_wait_for_dev_io(fs_info);
 		/* A suspended replace never re-denied freezing; do not allow. */
