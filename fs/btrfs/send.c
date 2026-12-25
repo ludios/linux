@@ -5636,8 +5636,14 @@ static int send_extent_data(struct send_ctx *sctx, struct btrfs_path *path,
 		 * not sending the entire extent, either because it has been
 		 * partially overwritten/truncated or because this is a part of
 		 * the extent that we couldn't clone in clone_range().
+		 *
+		 * An inline extent whose ram_bytes end before the range does
+		 * must be sent as a write as well: the bytes behind it, up to
+		 * the end of the block, are zeroes that the command for the
+		 * extent wouldn't write.
 		 */
 		if (is_inline &&
+		    btrfs_file_extent_ram_bytes(leaf, ei) >= end &&
 		    btrfs_file_extent_inline_item_len(leaf,
 						      path->slots[0]) <= len) {
 			return send_encoded_inline_extent(sctx, path, offset,
