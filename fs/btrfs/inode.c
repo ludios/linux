@@ -2410,6 +2410,13 @@ int btrfs_run_delalloc_range(struct btrfs_inode *inode, struct folio *locked_fol
 	ASSERT(!(end <= folio_pos(locked_folio) ||
 		 start >= folio_next_pos(locked_folio)));
 
+	/*
+	 * This must come before the attempt to create an inline extent, which
+	 * would drop the extent that a NOCOW write can overwrite in place.
+	 */
+	if (should_nocow(inode, start, end))
+		return run_delalloc_nocow(inode, locked_folio, start, end);
+
 	if (start == 0 && end + 1 <= inode->root->fs_info->sectorsize &&
 	    end + 1 >= inode->disk_i_size) {
 		int ret;
@@ -2424,9 +2431,6 @@ int btrfs_run_delalloc_range(struct btrfs_inode *inode, struct folio *locked_fol
 		 * inlined extent.
 		 */
 	}
-
-	if (should_nocow(inode, start, end))
-		return run_delalloc_nocow(inode, locked_folio, start, end);
 
 	if (btrfs_inode_can_compress(inode) &&
 	    inode_need_compress(inode, start, end, false) &&
