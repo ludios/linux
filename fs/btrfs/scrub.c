@@ -771,13 +771,15 @@ static void scrub_verify_one_sector(struct scrub_stripe *stripe, int sector_nr)
 
 	ASSERT(sector_nr >= 0 && sector_nr < stripe->nr_sectors);
 
-	/* Sector not utilized, skip it. */
-	if (!scrub_bitmap_test_bit_has_extent(stripe, sector_nr))
-		return;
-
 	/* IO error, no need to check. */
 	if (scrub_bitmap_test_bit_io_error(stripe, sector_nr))
 		return;
+
+	/* Sector not utilized, it only had to be read, for P/Q. */
+	if (!scrub_bitmap_test_bit_has_extent(stripe, sector_nr)) {
+		scrub_bitmap_clear_bit_error(stripe, sector_nr);
+		return;
+	}
 
 	/* Metadata, verify the full tree block. */
 	if (scrub_bitmap_test_bit_is_metadata(stripe, sector_nr)) {
@@ -1192,6 +1194,8 @@ out:
 	 */
 	bitmap_andnot(&repaired, &errors.init_error_bitmap, &error,
 		      stripe->nr_sectors);
+	/* A sector without an extent may be allocated and written meanwhile. */
+	bitmap_and(&repaired, &repaired, &has_extent, stripe->nr_sectors);
 	if (!sctx->readonly && !test_bit(SCRUB_STRIPE_FLAG_NO_REPORT, &stripe->state) &&
 	    !bitmap_empty(&repaired, stripe->nr_sectors)) {
 		if (btrfs_is_zoned(fs_info)) {
@@ -2132,7 +2136,6 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	BTRFS_PATH_AUTO_RELEASE(extent_path);
 	BTRFS_PATH_AUTO_RELEASE(csum_path);
 	struct scrub_stripe *stripe;
-	bool all_empty = true;
 	const int data_stripes = nr_data_stripes(map);
 	unsigned long extent_bitmap = 0;
 	unsigned long bad_bitmap = 0;
@@ -2198,15 +2201,16 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 		}
 	}
 
-	/* Check if all data stripes are empty. */
+	/* Which columns are in use? */
 	for (int i = 0; i < data_stripes; i++) {
+		unsigned long has_extent;
+
 		stripe = &sctx->raid56_data_stripes[i];
-		if (!scrub_bitmap_empty_has_extent(stripe)) {
-			all_empty = false;
-			break;
-		}
+		has_extent = scrub_bitmap_read_has_extent(stripe);
+		bitmap_or(&extent_bitmap, &extent_bitmap, &has_extent,
+			  stripe->nr_sectors);
 	}
-	if (all_empty)
+	if (!extent_bitmap)
 		return 0;
 
 	for (int i = 0; i < data_stripes; i++) {
@@ -2226,23 +2230,18 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	 * Now all data stripes are properly verified. Check if we have any
 	 * unrepaired, if so skip their columns or we could further corrupt the
 	 * P/Q stripes.
-	 *
-	 * During the loop, also populate extent_bitmap.
 	 */
 	for (int i = 0; i < data_stripes; i++) {
 		unsigned long error;
-		unsigned long has_extent;
 
 		stripe = &sctx->raid56_data_stripes[i];
 
-		error = scrub_bitmap_read_error(stripe);
-		has_extent = scrub_bitmap_read_has_extent(stripe);
-
 		/*
-		 * We should only check the errors where there is an extent.
-		 * As we may hit an empty data stripe while it's missing.
+		 * P/Q also cover the sectors without an extent, so those must
+		 * have been read, too.  But only if the column is in use.
 		 */
-		bitmap_and(&error, &error, &has_extent, stripe->nr_sectors);
+		error = scrub_bitmap_read_error(stripe);
+		bitmap_and(&error, &error, &extent_bitmap, stripe->nr_sectors);
 		if (unlikely(!bitmap_empty(&error, stripe->nr_sectors))) {
 			btrfs_err_rl(fs_info,
 "scrub: unrepaired sectors detected, full stripe %llu data stripe %u errors %*pbl",
@@ -2251,8 +2250,6 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 			bitmap_or(&bad_bitmap, &bad_bitmap, &error,
 				  stripe->nr_sectors);
 		}
-		bitmap_or(&extent_bitmap, &extent_bitmap, &has_extent,
-			  stripe->nr_sectors);
 	}
 
 	nr_bad = hweight_long(bad_bitmap);
