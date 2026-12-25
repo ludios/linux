@@ -188,10 +188,32 @@ static void free_raid_bio(struct btrfs_raid_bio *rbio)
 	kfree(rbio);
 }
 
+/*
+ * Does an RMW of this full stripe look up the checksums of its data?
+ *
+ * For tree blocks there is nothing to look up.  In mixed block groups, the
+ * csum tree can be in the same full stripe, whose lock we already hold, so
+ * reading it could deadlock if it has to be rebuilt.
+ */
+static bool rmw_needs_csums(const struct btrfs_raid_bio *rbio)
+{
+	return (rbio->bioc->map_type & BTRFS_BLOCK_GROUP_DATA) &&
+	       !(rbio->bioc->map_type & BTRFS_BLOCK_GROUP_METADATA);
+}
+
 static void start_async_work(struct btrfs_raid_bio *rbio, work_func_t work_func)
 {
+	struct btrfs_fs_info *fs_info = rbio->bioc->fs_info;
+
 	INIT_WORK(&rbio->work, work_func);
-	queue_work(rbio->bioc->fs_info->rmw_workers, &rbio->work);
+	/*
+	 * An RMW that looks up checksums can wait for a tree block, which may
+	 * have to be rebuilt first.  So never let that rebuild, or what holds
+	 * the lock of its full stripe, wait for a worker behind such RMWs.
+	 */
+	queue_work(rmw_needs_csums(rbio) ? fs_info->rmw_workers :
+					   fs_info->rmw_meta_workers,
+		   &rbio->work);
 }
 
 /*
@@ -2289,19 +2311,7 @@ static void fill_data_csums(struct btrfs_raid_bio *rbio)
 	/* The rbio should not have its csum buffer initialized. */
 	ASSERT(!rbio->csum_buf && !rbio->csum_bitmap);
 
-	/*
-	 * Skip the csum search if:
-	 *
-	 * - The rbio doesn't belong to data block groups
-	 *   Then we are doing IO for tree blocks, no need to search csums.
-	 *
-	 * - The rbio belongs to mixed block groups
-	 *   This is to avoid deadlock, as we're already holding the full
-	 *   stripe lock, if we trigger a metadata read, and it needs to do
-	 *   raid56 recovery, we will deadlock.
-	 */
-	if (!(rbio->bioc->map_type & BTRFS_BLOCK_GROUP_DATA) ||
-	    rbio->bioc->map_type & BTRFS_BLOCK_GROUP_METADATA)
+	if (!rmw_needs_csums(rbio))
 		return;
 
 	rbio->csum_buf = kzalloc(rbio->nr_data * rbio->stripe_nsectors *
