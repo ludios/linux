@@ -2493,6 +2493,11 @@ struct btrfs_raid_bio *raid56_parity_alloc_scrub_rbio(struct bio *bio,
 	rbio = alloc_rbio(fs_info, bioc);
 	if (IS_ERR(rbio))
 		return NULL;
+	/* The pages for raid56_parity_cache_data_folios(). */
+	if (alloc_rbio_data_pages(rbio) < 0) {
+		free_raid_bio(rbio);
+		return NULL;
+	}
 	bio_list_add(&rbio->bio_list, bio);
 	/*
 	 * This is a special bio which is used to hold the completion handler
@@ -2904,22 +2909,9 @@ void raid56_parity_cache_data_folios(struct btrfs_raid_bio *rbio,
 					  rbio->bioc->full_stripe_logical;
 	unsigned int findex = 0;
 	unsigned int foffset = 0;
-	int ret;
 
 	/* We shouldn't hit RAID56 for bs > ps cases for now. */
 	ASSERT(fs_info->sectorsize <= PAGE_SIZE);
-
-	/*
-	 * If we hit ENOMEM temporarily, but later at
-	 * raid56_parity_submit_scrub_rbio() time it succeeded, we just do
-	 * the extra read, not a big deal.
-	 *
-	 * If we hit ENOMEM later at raid56_parity_submit_scrub_rbio() time,
-	 * the bio would got proper error number set.
-	 */
-	ret = alloc_rbio_data_pages(rbio);
-	if (ret < 0)
-		return;
 
 	/* data_logical must be at stripe boundary and inside the full stripe. */
 	ASSERT(IS_ALIGNED(offset_in_full_stripe, BTRFS_STRIPE_LEN));

@@ -93,7 +93,8 @@ enum scrub_stripe_flags {
 	/*
 	 * Set for data stripes if it's triggered from P/Q stripe.
 	 * During such scrub, we should not report errors in data stripes, nor
-	 * update the accounting.
+	 * update the accounting, nor write the repaired sectors back.  The
+	 * scrub of the data stripe's own device does all that.
 	 */
 	SCRUB_STRIPE_FLAG_NO_REPORT,
 };
@@ -1253,10 +1254,14 @@ out:
 	/*
 	 * Submit the repaired sectors.  For zoned case, we cannot do repair
 	 * in-place, but queue the bg to be relocated.
+	 *
+	 * If only P/Q are checked, leave the repair to the scrub of the data
+	 * stripe's own device, which would otherwise find nothing to report.
 	 */
 	bitmap_andnot(&repaired, &errors.init_error_bitmap, &error,
 		      stripe->nr_sectors);
-	if (!sctx->readonly && !bitmap_empty(&repaired, stripe->nr_sectors)) {
+	if (!sctx->readonly && !test_bit(SCRUB_STRIPE_FLAG_NO_REPORT, &stripe->state) &&
+	    !bitmap_empty(&repaired, stripe->nr_sectors)) {
 		if (btrfs_is_zoned(fs_info)) {
 			btrfs_repair_one_zone(fs_info, sctx->stripes[0].bg->start);
 		} else {
