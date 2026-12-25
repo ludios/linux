@@ -5595,6 +5595,20 @@ static int send_encoded_extent(struct send_ctx *sctx, struct btrfs_path *path,
 						    sctx->send_buf_pages +
 						    (data_offset >> PAGE_SHIFT),
 						    NULL);
+	/*
+	 * The leaf is a copy of a commit root's leaf. If a transaction used for
+	 * relocation was committed since we got it, the extent may have moved,
+	 * and other data may be at its old address, with the right checksum.
+	 * Drop the command, and let the caller send the data as a write.
+	 */
+	down_read(&fs_info->commit_root_sem);
+	if (fs_info->last_reloc_trans > sctx->last_reloc_trans)
+		ret = -ESTALE;
+	up_read(&fs_info->commit_root_sem);
+	if (ret == -ESTALE) {
+		sctx->send_size = 0;
+		sctx->put_data = false;
+	}
 	if (ret)
 		goto out;
 
@@ -5660,7 +5674,11 @@ static int send_extent_data(struct send_ctx *sctx, struct btrfs_path *path,
 							  len);
 		} else if (!is_inline &&
 			   btrfs_file_extent_disk_num_bytes(leaf, ei) <= len) {
-			return send_encoded_extent(sctx, path, offset, len);
+			int ret;
+
+			ret = send_encoded_extent(sctx, path, offset, len);
+			if (ret != -ESTALE)
+				return ret;
 		}
 	}
 
