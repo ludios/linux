@@ -2498,7 +2498,13 @@ static int btrfs_remove_bdev(struct super_block *sb, struct block_device *bdev)
 
 	set_bit(BTRFS_DEV_STATE_MISSING, &device->dev_state);
 	device->fs_devices->missing_devices++;
-	if (test_and_clear_bit(BTRFS_DEV_STATE_WRITEABLE, &device->dev_state)) {
+	clear_bit(BTRFS_DEV_STATE_WRITEABLE, &device->dev_state);
+	/*
+	 * A device that btrfs_rm_device() is removing, or the target of a
+	 * replace, is writeable, but neither on the alloc_list nor counted in
+	 * rw_devices.
+	 */
+	if (!list_empty(&device->dev_alloc_list)) {
 		list_del_init(&device->dev_alloc_list);
 		WARN_ON(device->fs_devices->rw_devices < 1);
 		device->fs_devices->rw_devices--;

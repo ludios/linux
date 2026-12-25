@@ -2409,13 +2409,14 @@ int btrfs_rm_device(struct btrfs_fs_info *fs_info,
 			return ret;
 	}
 
+	/* btrfs_remove_bdev() clears the bit with chunk_mutex held. */
+	mutex_lock(&fs_info->chunk_mutex);
 	if (test_bit(BTRFS_DEV_STATE_WRITEABLE, &device->dev_state)) {
-		mutex_lock(&fs_info->chunk_mutex);
 		list_del_init(&device->dev_alloc_list);
 		device->fs_devices->rw_devices--;
 		btrfs_update_per_profile_avail(fs_info);
-		mutex_unlock(&fs_info->chunk_mutex);
 	}
+	mutex_unlock(&fs_info->chunk_mutex);
 
 	ret = btrfs_shrink_device(device, 0);
 	if (ret)
@@ -2532,14 +2533,14 @@ int btrfs_rm_device(struct btrfs_fs_info *fs_info,
 error_undo:
 	if (device->bdev)
 		bdev_allow_freeze(device->bdev);
+	mutex_lock(&fs_info->chunk_mutex);
 	if (test_bit(BTRFS_DEV_STATE_WRITEABLE, &device->dev_state)) {
-		mutex_lock(&fs_info->chunk_mutex);
 		list_add(&device->dev_alloc_list,
 			 &fs_devices->alloc_list);
 		device->fs_devices->rw_devices++;
 		btrfs_update_per_profile_avail(fs_info);
-		mutex_unlock(&fs_info->chunk_mutex);
 	}
+	mutex_unlock(&fs_info->chunk_mutex);
 	return ret;
 }
 
