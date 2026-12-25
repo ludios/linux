@@ -2457,6 +2457,7 @@ static int btrfs_remove_bdev(struct super_block *sb, struct block_device *bdev)
 	struct btrfs_fs_info *fs_info = btrfs_sb(sb);
 	struct btrfs_device *device;
 	struct btrfs_dev_lookup_args lookup_args = { .devt = bdev->bd_dev };
+	u64 devid;
 
 	mutex_lock(&fs_info->fs_devices->device_list_mutex);
 	device = btrfs_find_device(fs_info->fs_devices, &lookup_args);
@@ -2466,6 +2467,8 @@ static int btrfs_remove_bdev(struct super_block *sb, struct block_device *bdev)
 		btrfs_warn(fs_info, "unable to find btrfs device for block device '%pg'", bdev);
 		return 0;
 	}
+	/* The device can be freed once device_list_mutex is unlocked. */
+	devid = device->devid;
 	/*
 	 * The to-be-removed device is already missing?
 	 *
@@ -2473,20 +2476,23 @@ static int btrfs_remove_bdev(struct super_block *sb, struct block_device *bdev)
 	 */
 	if (unlikely(test_bit(BTRFS_DEV_STATE_MISSING, &device->dev_state))) {
 		mutex_unlock(&fs_info->fs_devices->device_list_mutex);
-		btrfs_warn(fs_info, "btrfs device id %llu is already missing", device->devid);
+		btrfs_warn(fs_info, "btrfs device id %llu is already missing", devid);
 		return 0;
 	}
 
 	/*
 	 * Check this before changing the device: in an orderly removal it still
 	 * works, and after an error fs_bdev_mark_dead() writes all dirty data
-	 * back to it.
+	 * back to it.  Hold chunk_mutex, so that no chunk that needs the device
+	 * is allocated before the device is off the alloc_list.
 	 */
+	mutex_lock(&fs_info->chunk_mutex);
 	if (unlikely(!btrfs_check_rw_degradable(fs_info, device))) {
+		mutex_unlock(&fs_info->chunk_mutex);
 		mutex_unlock(&fs_info->fs_devices->device_list_mutex);
 		btrfs_crit(fs_info,
 		"btrfs device id %llu has gone missing, can not maintain read-write",
-			   device->devid);
+			   devid);
 		return -EIO;
 	}
 
@@ -2496,7 +2502,9 @@ static int btrfs_remove_bdev(struct super_block *sb, struct block_device *bdev)
 		list_del_init(&device->dev_alloc_list);
 		WARN_ON(device->fs_devices->rw_devices < 1);
 		device->fs_devices->rw_devices--;
+		btrfs_update_per_profile_avail(fs_info);
 	}
+	mutex_unlock(&fs_info->chunk_mutex);
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
 	/*
 	 * Now device is considered missing, btrfs_device_name() won't give a
@@ -2504,7 +2512,7 @@ static int btrfs_remove_bdev(struct super_block *sb, struct block_device *bdev)
 	 */
 	btrfs_warn(fs_info,
 		   "btrfs device id %llu has gone missing, continue as degraded",
-		   device->devid);
+		   devid);
 	btrfs_set_opt(fs_info->mount_opt, DEGRADED);
 	return 0;
 }
