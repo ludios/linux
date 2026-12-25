@@ -8223,6 +8223,30 @@ void btrfs_record_snapshot_destroy(struct btrfs_trans_handle *trans,
 }
 
 /*
+ * Call this before @inode, a directory in @dir, is removed or replaced.
+ *
+ * If a snapshot or subvolume in it was deleted in this transaction, log replay
+ * can't remove the directory, as it would have to remove the snapshot as well.
+ * So make sure that logging the deletion in @dir commits the transaction. But if
+ * @inode is in the log, the log may already have removed an earlier name of it,
+ * and logging an inode that takes its name doesn't look at it again.
+ *
+ * last_unlink_trans is also set for other reasons, so this can be more than what
+ * is needed. A new directory isn't in the tree that log replay starts from.
+ */
+void btrfs_record_dir_removal(struct btrfs_trans_handle *trans,
+			      struct btrfs_inode *dir, struct btrfs_inode *inode)
+{
+	if (inode->last_unlink_trans < trans->transid)
+		return;
+
+	btrfs_record_snapshot_destroy(trans, dir);
+	if (inode->generation < trans->transid &&
+	    inode_logged(trans, inode, NULL) != 0)
+		btrfs_set_log_full_commit(trans);
+}
+
+/*
  * Call this when creating a subvolume in a directory.
  * Because we don't commit a transaction when creating a subvolume, we can't
  * allow the directory pointing to the subvolume to be logged with an entry that
