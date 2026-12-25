@@ -2372,7 +2372,11 @@ int btrfs_sync_zone_write_pointer(struct btrfs_device *tgt_dev, u64 logical,
 	if (ret)
 		return ret;
 
-	wp = physical_start + ((zone.wp - zone.start) << SECTOR_SHIFT);
+	/* The write pointer of a full zone isn't valid. */
+	if (zone.cond == BLK_ZONE_COND_FULL)
+		wp = physical_start + (zone.capacity << SECTOR_SHIFT);
+	else
+		wp = physical_start + ((zone.wp - zone.start) << SECTOR_SHIFT);
 
 	if (physical_pos == wp)
 		return 0;
