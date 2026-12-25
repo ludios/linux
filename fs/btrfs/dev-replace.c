@@ -1329,7 +1329,8 @@ static int btrfs_dev_replace_kthread(void *data)
 			      btrfs_device_get_total_bytes(dev_replace->srcdev),
 			      &dev_replace->scrub_progress, false, true);
 	ret = btrfs_dev_replace_finishing(fs_info, ret);
-	WARN_ON(ret && ret != -ECANCELED);
+	if (ret && ret != -ECANCELED)
+		btrfs_err(fs_info, "the resumed dev_replace failed: %pe", ERR_PTR(ret));
 
 	btrfs_exclop_finish(fs_info);
 	return 0;
