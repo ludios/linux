@@ -1124,6 +1124,23 @@ static int get_rbio_veritical_errors(struct btrfs_raid_bio *rbio, int sector_nr,
 }
 
 /*
+ * For writes to the target of a replace.  Set when the bio is created, as the
+ * driver may have changed bi_bdev when it completes.  The sectors that failed
+ * aren't lost in the full stripe, so they aren't marked in the error_bitmap.
+ */
+static void raid_wait_replace_write_end_io(struct bio *bio)
+{
+	struct btrfs_raid_bio *rbio = bio->bi_private;
+
+	/* A replace must not finish if its target lacks anything. */
+	if (bio->bi_status)
+		atomic64_inc(&rbio->bioc->fs_info->dev_replace.num_write_errors);
+	bio_put(bio);
+	if (atomic_dec_and_test(&rbio->stripes_pending))
+		wake_up(&rbio->io_wait);
+}
+
+/*
  * Add a single sector @sector into our list of bios for IO.
  *
  * Return 0 if everything went well.
@@ -1196,6 +1213,8 @@ static int rbio_add_io_sector(struct btrfs_raid_bio *rbio,
 			op, GFP_NOFS);
 	bio->bi_iter.bi_sector = disk_start >> SECTOR_SHIFT;
 	bio->bi_private = rbio;
+	if (stripe_nr >= rbio->real_stripes)
+		bio->bi_end_io = raid_wait_replace_write_end_io;
 
 	__bio_add_page(bio, phys_to_page(sector->paddr), sectorsize,
 		       offset_in_page(sector->paddr));
@@ -2296,7 +2315,8 @@ static void submit_write_bios(struct btrfs_raid_bio *rbio,
 
 	atomic_set(&rbio->stripes_pending, bio_list_size(bio_list));
 	while ((bio = bio_list_pop(bio_list))) {
-		bio->bi_end_io = raid_wait_write_end_io;
+		if (!bio->bi_end_io)
+			bio->bi_end_io = raid_wait_write_end_io;
 
 		if (trace_raid56_write_enabled()) {
 			struct raid56_bio_trace_info trace_info = { 0 };
