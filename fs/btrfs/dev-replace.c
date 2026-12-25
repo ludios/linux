@@ -169,6 +169,11 @@ no_valid_dev_replace_entry_found:
 		break;
 	case BTRFS_IOCTL_DEV_REPLACE_STATE_STARTED:
 	case BTRFS_IOCTL_DEV_REPLACE_STATE_SUSPENDED:
+		/*
+		 * It isn't running until btrfs_resume_dev_replace_async(), which
+		 * a read-only mount doesn't call.
+		 */
+		dev_replace->replace_state = BTRFS_IOCTL_DEV_REPLACE_STATE_SUSPENDED;
 		dev_replace->tgtdev = btrfs_find_device(fs_info->fs_devices, &args);
 		args.devid = src_devid;
 		dev_replace->srcdev = btrfs_find_device(fs_info->fs_devices, &args);
