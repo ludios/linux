@@ -1214,6 +1214,12 @@ static int rbio_add_io_sector(struct btrfs_raid_bio *rbio,
 	if (!stripe->dev->bdev) {
 		int found_errors;
 
+		/* The target isn't one of the real stripes. */
+		if (stripe_nr >= rbio->real_stripes) {
+			atomic64_inc(&rbio->bioc->fs_info->dev_replace.num_write_errors);
+			return 0;
+		}
+
 		set_bit(stripe_nr * rbio->stripe_nsectors + sector_nr,
 			rbio->error_bitmap);
 
