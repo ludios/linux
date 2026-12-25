@@ -9242,8 +9242,8 @@ next:
 
 			/*
 			 * Make sure the file_extent_tree covers the entire
-			 * range [old_i_size, new_i_size) before we update
-			 * disk_i_size. Without this, a previous KEEP_SIZE
+			 * range [round_up(old_i_size), new_i_size) before we
+			 * update disk_i_size. Without this, a previous KEEP_SIZE
 			 * prealloc that extended past i_size (and was lost
 			 * across umount/mount because file_extent_tree is
 			 * only populated up to round_up(i_size) on inode
@@ -9252,8 +9252,12 @@ next:
 			 * (via find_contiguous_extent_bit() starting at 0)
 			 * to truncate disk_i_size to the start of the gap,
 			 * making the persisted size smaller than i_size.
+			 *
+			 * Leave out the block that contains the old i_size: if
+			 * it is dirty, it has no file extent item yet, and is
+			 * marked when its ordered extent completes.
 			 */
-			range_start = round_down(inode->i_size, fs_info->sectorsize);
+			range_start = round_up(inode->i_size, fs_info->sectorsize);
 			range_end = round_up(i_size, fs_info->sectorsize);
 			ret = btrfs_inode_set_file_extent_range(BTRFS_I(inode),
 					range_start, range_end - range_start);
