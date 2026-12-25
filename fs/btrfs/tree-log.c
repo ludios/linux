@@ -4687,7 +4687,8 @@ static void fill_inode_item(struct btrfs_trans_handle *trans,
 
 static int log_inode_item(struct btrfs_trans_handle *trans,
 			  struct btrfs_root *log, struct btrfs_path *path,
-			  struct btrfs_inode *inode, bool inode_item_dropped)
+			  struct btrfs_inode *inode, bool inode_item_dropped,
+			  bool log_inode_only, u64 logged_isize)
 {
 	struct btrfs_inode_item *inode_item;
 	struct btrfs_key key;
@@ -4727,7 +4728,8 @@ static int log_inode_item(struct btrfs_trans_handle *trans,
 		return ret;
 	inode_item = btrfs_item_ptr(path->nodes[0], path->slots[0],
 				    struct btrfs_inode_item);
-	fill_inode_item(trans, path->nodes[0], inode_item, inode, false, 0);
+	fill_inode_item(trans, path->nodes[0], inode_item, inode,
+			log_inode_only, logged_isize);
 	btrfs_release_path(path);
 	return 0;
 }
@@ -7249,7 +7251,14 @@ log_extents:
 	btrfs_release_path(path);
 	btrfs_release_path(dst_path);
 	if (need_log_inode_item) {
-		ret = log_inode_item(trans, log, dst_path, inode, inode_item_dropped);
+		/*
+		 * We get here in LOG_INODE_EXISTS mode too, if the leaf with the
+		 * inode item wasn't changed in this transaction, while a leaf
+		 * with other items of the inode was. Then don't log an i_size
+		 * for which we don't log the extents.
+		 */
+		ret = log_inode_item(trans, log, dst_path, inode, inode_item_dropped,
+				     log_mode == LOG_INODE_EXISTS, logged_isize);
 		if (ret)
 			goto out_unlock;
 		/*
