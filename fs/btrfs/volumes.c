@@ -2352,6 +2352,24 @@ int btrfs_remove_dev_stat_item(struct btrfs_trans_handle *trans, u64 devid)
 	return 0;
 }
 
+/* Find a chunk with a stripe on @device.  The caller must free the map. */
+static struct btrfs_chunk_map *btrfs_find_chunk_map_of_device(
+			struct btrfs_fs_info *fs_info, const struct btrfs_device *device)
+{
+	struct btrfs_chunk_map *map;
+	u64 start = 0;
+
+	while ((map = btrfs_find_chunk_map(fs_info, start, U64_MAX - start))) {
+		for (int i = 0; i < map->num_stripes; i++) {
+			if (map->stripes[i].dev == device)
+				return map;
+		}
+		start = map->start + map->chunk_len;
+		btrfs_free_chunk_map(map);
+	}
+	return NULL;
+}
+
 int btrfs_rm_device(struct btrfs_fs_info *fs_info,
 		    struct btrfs_dev_lookup_args *args,
 		    struct file **bdev_file)
@@ -2959,6 +2977,22 @@ struct file *btrfs_open_device_deny_freeze(const char *path,
 	return bdev_file;
 }
 
+/*
+ * Remove the maps of all chunks with a stripe on a device that is about to be
+ * freed because adding it failed.  The transaction was aborted, so these chunks
+ * don't exist on disk.
+ */
+static void btrfs_drop_chunk_maps_of_device(struct btrfs_device *device)
+{
+	struct btrfs_fs_info *fs_info = device->fs_info;
+	struct btrfs_chunk_map *map;
+
+	while ((map = btrfs_find_chunk_map_of_device(fs_info, device))) {
+		btrfs_remove_chunk_map(fs_info, map);
+		btrfs_free_chunk_map(map);
+	}
+}
+
 int btrfs_init_new_device(struct btrfs_fs_info *fs_info, const char *device_path)
 {
 	struct btrfs_root *root = fs_info->dev_root;
@@ -3211,6 +3245,7 @@ error_sysfs:
 	btrfs_update_per_profile_avail(fs_info);
 	mutex_unlock(&fs_info->chunk_mutex);
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
+	btrfs_drop_chunk_maps_of_device(device);
 	synchronize_rcu();
 error_trans:
 	if (trans)
