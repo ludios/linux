@@ -780,8 +780,8 @@ static noinline int lock_stripe_add(struct btrfs_raid_bio *rbio)
 		    list_empty(&cur->plug_list) &&
 		    test_bit(RBIO_CACHE_BIT, &cur->flags) &&
 		    !test_bit(RBIO_RMW_LOCKED_BIT, &cur->flags)) {
+			/* Keep the reference of the hash list for cache_drop. */
 			list_del_init(&cur->hash_list);
-			refcount_dec(&cur->refs);
 
 			steal_rbio(cur, rbio);
 			cache_drop = cur;
@@ -829,8 +829,10 @@ lockit:
 	list_add(&rbio->hash_list, &h->hash_list);
 out:
 	spin_unlock(&h->lock);
-	if (cache_drop)
+	if (cache_drop) {
 		remove_rbio_from_cache(cache_drop);
+		free_raid_bio(cache_drop);
+	}
 	if (freeit)
 		free_raid_bio(freeit);
 	return ret;
