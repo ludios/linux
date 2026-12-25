@@ -2023,9 +2023,28 @@ static int queue_scrub_stripe(struct scrub_ctx *sctx, struct btrfs_block_group *
 	ret = scrub_find_fill_first_stripe(bg, &sctx->extent_path,
 					   &sctx->csum_path, dev, physical,
 					   mirror_num, logical, length, stripe);
-	/* Either >0 as no more extents or <0 for error. */
-	if (ret)
+	if (ret < 0)
 		return ret;
+	if (sctx->is_dev_replace && sctx->raid56_data_stripes) {
+		/*
+		 * P/Q cover the sectors without an extent, too.  Handle them
+		 * like data without csum, so that the target gets what P/Q were
+		 * computed from.  That includes full stripes without any extent:
+		 * a write to one takes the other sectors from the source.
+		 */
+		if (ret > 0) {
+			stripe->logical = logical;
+			stripe->physical = physical;
+			stripe->dev = dev;
+			stripe->bg = bg;
+			stripe->mirror_num = mirror_num;
+			set_bit(SCRUB_STRIPE_FLAG_INITIALIZED, &stripe->state);
+		}
+		scrub_bitmap_set_has_extent(stripe, 0, stripe->nr_sectors);
+	} else if (ret > 0) {
+		/* No more extents. */
+		return ret;
+	}
 	*found_logical_ret = stripe->logical;
 	sctx->cur_stripe++;
 
@@ -2649,19 +2668,36 @@ static int scrub_commit_transaction(struct btrfs_root *root)
 	return BTRFS_FS_ERROR(fs_info);
 }
 
-static int finish_extent_writes_for_zoned(struct btrfs_root *root,
-					  struct btrfs_block_group *cache)
+/*
+ * Before a replace copies @cache, which is read-only already, make sure that
+ * nothing writes to it anymore, and that the commit root has all its extents.
+ *
+ * Zoned filesystems need that because each extent must be written to the target
+ * exactly once, and in order.  RAID56 needs it because the copy includes sectors
+ * that, according to the commit root, have no extent.
+ */
+static int finish_extent_writes(struct btrfs_root *root,
+				struct btrfs_block_group *cache)
 {
 	struct btrfs_fs_info *fs_info = cache->fs_info;
+	int ret;
 
-	if (!btrfs_is_zoned(fs_info))
+	if (!btrfs_is_zoned(fs_info) && !(cache->flags & BTRFS_BLOCK_GROUP_RAID56_MASK))
 		return 0;
 
 	btrfs_wait_block_group_reservations(cache);
 	btrfs_wait_nocow_writers(cache);
 	btrfs_wait_ordered_roots(fs_info, U64_MAX, cache);
 
-	return scrub_commit_transaction(root);
+	ret = scrub_commit_transaction(root);
+	/*
+	 * The target gets what the source's disk has.  Later writes must compute
+	 * P/Q from that, too, not from cached sectors that may differ from it if
+	 * a write to the source failed.
+	 */
+	if (!ret)
+		btrfs_raid56_forget_chunk(fs_info, cache->start, cache->length);
+	return ret;
 }
 
 static noinline_for_stack
@@ -2846,7 +2882,7 @@ int scrub_enumerate_chunks(struct scrub_ctx *sctx,
 		 */
 		ret = btrfs_inc_block_group_ro(cache, sctx->is_dev_replace);
 		if (!ret && sctx->is_dev_replace) {
-			ret = finish_extent_writes_for_zoned(root, cache);
+			ret = finish_extent_writes(root, cache);
 			if (ret) {
 				btrfs_dec_block_group_ro(cache);
 				btrfs_unfreeze_block_group(cache);
