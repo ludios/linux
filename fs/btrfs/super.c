@@ -2388,6 +2388,9 @@ static int btrfs_unfreeze(struct super_block *sb)
 	 * we don't need to hold device_list_mutex.
 	 */
 	list_for_each_entry(device, &fs_info->fs_devices->devices, dev_list) {
+		/* A disk that is gone can't be read, and nothing was written to it. */
+		if (test_bit(BTRFS_DEV_STATE_MISSING, &device->dev_state))
+			continue;
 		ret = check_dev_super(device);
 		if (ret < 0) {
 			btrfs_handle_fs_error(fs_info, ret,
