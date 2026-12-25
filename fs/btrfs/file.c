@@ -2824,7 +2824,7 @@ static int btrfs_fallocate_update_isize(struct inode *inode,
 	if (mode & FALLOC_FL_KEEP_SIZE || end <= i_size_read(inode))
 		return 0;
 
-	range_start = round_down(i_size_read(inode), root->fs_info->sectorsize);
+	range_start = round_up(i_size_read(inode), root->fs_info->sectorsize);
 	range_end = round_up(end, root->fs_info->sectorsize);
 
 	ret = btrfs_inode_set_file_extent_range(BTRFS_I(inode), range_start,
