@@ -933,8 +933,10 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 	/*
 	 * The scrub checks this after each block group that it copies, but the
 	 * target also gets a duplicate of every other write to the source.
+	 * A target that was unplugged may not have seen a write since.
 	 */
-	if (!scrub_ret && atomic64_read(&dev_replace->num_write_errors) > 0)
+	if (!scrub_ret && (atomic64_read(&dev_replace->num_write_errors) > 0 ||
+			   test_bit(BTRFS_DEV_STATE_MISSING, &tgt_device->dev_state)))
 		scrub_ret = -EIO;
 
 	down_write(&dev_replace->rwsem);

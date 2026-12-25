@@ -2611,6 +2611,9 @@ void btrfs_destroy_dev_replace_tgtdev(struct btrfs_device *tgtdev,
 	if (tgtdev->bdev)
 		fs_devices->open_devices--;
 
+	if (test_bit(BTRFS_DEV_STATE_MISSING, &tgtdev->dev_state))
+		fs_devices->missing_devices--;
+
 	fs_devices->num_devices--;
 
 	btrfs_assign_next_active_device(tgtdev, NULL);
