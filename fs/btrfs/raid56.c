@@ -507,6 +507,28 @@ static void remove_rbio_from_cache(struct btrfs_raid_bio *rbio)
 }
 
 /*
+ * Remove the cached stripes of a chunk that is going away.  A new chunk can get
+ * the same logical address, and must not take data from the old chunk's stripes.
+ */
+void btrfs_raid56_forget_chunk(struct btrfs_fs_info *info, u64 start, u64 len)
+{
+	struct btrfs_stripe_hash_table *table = info->stripe_hash_table;
+	struct btrfs_raid_bio *rbio;
+	struct btrfs_raid_bio *tmp;
+
+	/* The self tests have no table. */
+	if (!table)
+		return;
+
+	spin_lock(&table->cache_lock);
+	list_for_each_entry_safe(rbio, tmp, &table->stripe_cache, stripe_cache) {
+		if (in_range(rbio->bioc->full_stripe_logical, start, len))
+			__remove_rbio_from_cache(rbio);
+	}
+	spin_unlock(&table->cache_lock);
+}
+
+/*
  * remove everything in the cache
  */
 static void btrfs_clear_rbio_cache(struct btrfs_fs_info *info)

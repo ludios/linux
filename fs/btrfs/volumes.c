@@ -5776,6 +5776,10 @@ static void chunk_map_device_clear_bits(struct btrfs_chunk_map *map, unsigned in
 
 void btrfs_remove_chunk_map(struct btrfs_fs_info *fs_info, struct btrfs_chunk_map *map)
 {
+	/* Before the map goes, as find_next_chunk() can then reuse the address. */
+	if (map->type & BTRFS_BLOCK_GROUP_RAID56_MASK)
+		btrfs_raid56_forget_chunk(fs_info, map->start, map->chunk_len);
+
 	write_lock(&fs_info->mapping_tree_lock);
 	rb_erase_cached(&map->rb_node, &fs_info->mapping_tree);
 	RB_CLEAR_NODE(&map->rb_node);
