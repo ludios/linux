@@ -1812,6 +1812,8 @@ static void btrfs_stop_all_workers(struct btrfs_fs_info *fs_info)
 	 * the queues used for metadata I/O, since tasks from those other work
 	 * queues can do metadata I/O operations.
 	 */
+	if (fs_info->rmw_meta_workers)
+		destroy_workqueue(fs_info->rmw_meta_workers);
 	if (fs_info->endio_meta_workers)
 		destroy_workqueue(fs_info->endio_meta_workers);
 }
@@ -2007,6 +2009,7 @@ static int btrfs_init_workqueues(struct btrfs_fs_info *fs_info)
 	fs_info->endio_meta_workers =
 		alloc_workqueue("btrfs-endio-meta", flags, max_active);
 	fs_info->rmw_workers = alloc_workqueue("btrfs-rmw", flags, max_active);
+	fs_info->rmw_meta_workers = alloc_workqueue("btrfs-rmw-meta", flags, max_active);
 	fs_info->endio_write_workers =
 		btrfs_alloc_workqueue(fs_info, "endio-write", flags,
 				      max_active, 2);
@@ -2027,6 +2030,7 @@ static int btrfs_init_workqueues(struct btrfs_fs_info *fs_info)
 	      fs_info->endio_workers && fs_info->endio_meta_workers &&
 	      fs_info->endio_write_workers &&
 	      fs_info->endio_freespace_worker && fs_info->rmw_workers &&
+	      fs_info->rmw_meta_workers &&
 	      fs_info->caching_workers && fs_info->fixup_workers &&
 	      fs_info->delayed_workers && fs_info->qgroup_rescan_workers &&
 	      fs_info->discard_ctl.discard_workers)) {
@@ -4510,6 +4514,8 @@ void __cold close_ctree(struct btrfs_fs_info *fs_info)
 	 * reference on it, and dropping that adds a delayed iput for the inode.
 	 */
 	flush_workqueue(fs_info->rmw_workers);
+	/* This has the data bios of mixed block groups. */
+	flush_workqueue(fs_info->rmw_meta_workers);
 
 	/*
 	 * When finishing a compressed write bio we schedule a work queue item

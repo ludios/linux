@@ -407,9 +407,10 @@ static void btrfs_raid56_end_io(struct bio *bio)
 
 	if (bio_op(bio) == REQ_OP_READ && is_data_bbio(bbio)) {
 		/*
-		 * We are in a worker of rmw_workers. A repair may have to read
-		 * metadata for the checksum lookup, and that may need a rebuild
-		 * by another of these workers. Do not wait for that here.
+		 * We are in a worker of rmw_workers, or, in mixed block groups,
+		 * of rmw_meta_workers. A repair may have to read metadata for
+		 * the checksum lookup, and that may need a rebuild by another
+		 * worker of rmw_meta_workers. Do not wait for that here.
 		 */
 		bio->bi_private = NULL;
 		INIT_WORK(&bbio->end_io_work, simple_end_io_work);
