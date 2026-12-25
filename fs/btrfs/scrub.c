@@ -2631,6 +2631,16 @@ static noinline_for_stack int scrub_chunk(struct scrub_ctx *sctx,
 			ret = scrub_stripe(sctx, bg, map, scrub_dev, i);
 			if (ret)
 				goto out;
+			/*
+			 * If a replace avoids the source, the target got what
+			 * P/Q say.  Where nothing was ever written, the source
+			 * differs.
+			 */
+			if (sctx->is_dev_replace &&
+			    fs_info->dev_replace.cont_reading_from_srcdev_mode !=
+			    BTRFS_DEV_REPLACE_ITEM_CONT_READING_FROM_SRCDEV_MODE_AVOID)
+				set_bit(BLOCK_GROUP_FLAG_REPLACE_COPIED,
+					&bg->runtime_flags);
 		}
 	}
 out:
