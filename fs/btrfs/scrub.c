@@ -1846,10 +1846,14 @@ static void scrub_submit_initial_read(struct scrub_ctx *sctx,
 	/*
 	 * For dev-replace, either user asks to avoid the source dev, or
 	 * the device is missing, we try the next mirror instead.
+	 *
+	 * If P/Q are replaced, the data stripes are on other devices, whose
+	 * next mirror would be a rebuild from the source's P/Q.
 	 */
 	if (sctx->is_dev_replace &&
-	    (fs_info->dev_replace.cont_reading_from_srcdev_mode ==
-	     BTRFS_DEV_REPLACE_ITEM_CONT_READING_FROM_SRCDEV_MODE_AVOID ||
+	    ((fs_info->dev_replace.cont_reading_from_srcdev_mode ==
+	      BTRFS_DEV_REPLACE_ITEM_CONT_READING_FROM_SRCDEV_MODE_AVOID &&
+	      stripe->dev == fs_info->dev_replace.srcdev) ||
 	     !stripe->dev->bdev)) {
 		int num_copies = btrfs_num_copies(fs_info, stripe->bg->start,
 						  stripe->bg->length);
