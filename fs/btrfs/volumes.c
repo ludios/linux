@@ -3137,6 +3137,16 @@ int btrfs_init_new_device(struct btrfs_fs_info *fs_info, const char *device_path
 			btrfs_abort_transaction(trans, ret);
 			goto error_trans;
 		}
+	} else {
+		/*
+		 * As soon as the device is on the alloc_list, another task can
+		 * allocate a chunk on it, and has to update its item then.
+		 */
+		ret = btrfs_add_dev_item(trans, device);
+		if (unlikely(ret)) {
+			btrfs_abort_transaction(trans, ret);
+			goto error_trans;
+		}
 	}
 
 	mutex_lock(&fs_devices->device_list_mutex);
@@ -3194,15 +3204,13 @@ int btrfs_init_new_device(struct btrfs_fs_info *fs_info, const char *device_path
 			btrfs_abort_transaction(trans, ret);
 			goto error_sysfs;
 		}
-	}
 
-	ret = btrfs_add_dev_item(trans, device);
-	if (unlikely(ret)) {
-		btrfs_abort_transaction(trans, ret);
-		goto error_sysfs;
-	}
+		ret = btrfs_add_dev_item(trans, device);
+		if (unlikely(ret)) {
+			btrfs_abort_transaction(trans, ret);
+			goto error_sysfs;
+		}
 
-	if (seeding_dev) {
 		ret = btrfs_finish_sprout(trans);
 		if (unlikely(ret)) {
 			btrfs_abort_transaction(trans, ret);
@@ -3260,8 +3268,7 @@ int btrfs_init_new_device(struct btrfs_fs_info *fs_info, const char *device_path
 error_sysfs:
 	btrfs_sysfs_remove_device(device);
 	mutex_lock(&fs_info->fs_devices->device_list_mutex);
-	if (seeding_dev)
-		btrfs_assign_next_active_device(device, seed_devices->latest_dev);
+	btrfs_assign_next_active_device(device, seed_devices->latest_dev);
 	mutex_lock(&fs_info->chunk_mutex);
 	if (!list_empty(&device->post_commit_list))
 		list_del_init(&device->post_commit_list);
@@ -3277,8 +3284,7 @@ error_sysfs:
 				    orig_super_total_bytes);
 	btrfs_set_super_num_devices(fs_info->super_copy,
 				    orig_super_num_devices);
-	if (seeding_dev)
-		btrfs_rollback_sprout(fs_info, seed_devices);
+	btrfs_rollback_sprout(fs_info, seed_devices);
 	btrfs_update_per_profile_avail(fs_info);
 	mutex_unlock(&fs_info->chunk_mutex);
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
