@@ -7978,6 +7978,10 @@ static int flush_delalloc_roots(struct send_ctx *sctx)
 	int ret;
 	int i;
 
+	/* Rescue mounts have an fs_error set, and nothing to flush. */
+	if (btrfs_is_full_ro(sctx->send_root->fs_info))
+		return 0;
+
 	if (root) {
 		ret = btrfs_start_delalloc_snapshot(root, false);
 		if (ret)

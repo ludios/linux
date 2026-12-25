@@ -2641,6 +2641,10 @@ int scrub_enumerate_chunks(struct scrub_ctx *sctx,
 	struct btrfs_block_group *cache;
 	struct btrfs_dev_replace *dev_replace = &fs_info->dev_replace;
 
+	/* A rescue=ignorebadroots mount goes on without a device tree. */
+	if (unlikely(!root))
+		return -EUCLEAN;
+
 	path = btrfs_alloc_path();
 	if (!path)
 		return -ENOMEM;
@@ -2956,7 +2960,7 @@ static noinline_for_stack int scrub_supers(struct scrub_ctx *sctx,
 	struct page *page;
 	struct btrfs_fs_info *fs_info = sctx->fs_info;
 
-	if (unlikely(BTRFS_FS_ERROR(fs_info)))
+	if (unlikely(BTRFS_FS_ERROR(fs_info) && !btrfs_is_full_ro(fs_info)))
 		return -EROFS;
 
 	page = alloc_page(GFP_KERNEL);
