@@ -1350,6 +1350,7 @@ static int do_discard_extent(struct btrfs_discard_stripe *stripe, u64 *bytes)
 
 	/* Zone reset on a zoned filesystem */
 	if (btrfs_can_zone_reset(dev, phys, len)) {
+		struct btrfs_device *tgtdev;
 		u64 src_disc;
 
 		ret = btrfs_reset_device_zone(dev, phys, len, &discarded);
@@ -1360,11 +1361,15 @@ static int do_discard_extent(struct btrfs_discard_stripe *stripe, u64 *bytes)
 		    dev != dev_replace->srcdev)
 			goto out;
 
+		/* The target of a suspended replace may be missing. */
+		tgtdev = READ_ONCE(dev_replace->tgtdev);
+		if (!tgtdev || !tgtdev->bdev)
+			goto out;
+
 		src_disc = discarded;
 
 		/* Send to replace target as well */
-		ret = btrfs_reset_device_zone(dev_replace->tgtdev, phys, len,
-					      &discarded);
+		ret = btrfs_reset_device_zone(tgtdev, phys, len, &discarded);
 		discarded += src_disc;
 	} else if (bdev_max_discard_sectors(stripe->dev->bdev)) {
 		ret = btrfs_issue_discard(dev->bdev, phys, len, &discarded);
