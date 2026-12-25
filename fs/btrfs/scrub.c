@@ -2022,6 +2022,8 @@ static int flush_scrub_stripes(struct scrub_ctx *sctx)
 			has_extent = scrub_bitmap_read_has_extent(stripe);
 			error = scrub_bitmap_read_error(stripe);
 			bitmap_andnot(&good, &has_extent, &error, stripe->nr_sectors);
+			atomic64_add(bitmap_weight_and(&has_extent, &error, stripe->nr_sectors),
+				     &fs_info->dev_replace.num_uncorrectable_read_errors);
 			scrub_write_sectors(sctx, stripe, good, true);
 		}
 	}
@@ -2123,6 +2125,8 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	bool all_empty = true;
 	const int data_stripes = nr_data_stripes(map);
 	unsigned long extent_bitmap = 0;
+	unsigned long bad_bitmap = 0;
+	int nr_bad;
 	u64 length = btrfs_stripe_nr_to_offset(data_stripes);
 	int dev_io_idx;
 	int ret;
@@ -2200,7 +2204,7 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 
 	/*
 	 * Now all data stripes are properly verified. Check if we have any
-	 * unrepaired, if so abort immediately or we could further corrupt the
+	 * unrepaired, if so skip their columns or we could further corrupt the
 	 * P/Q stripes.
 	 *
 	 * During the loop, also populate extent_bitmap.
@@ -2220,15 +2224,29 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 		 */
 		bitmap_and(&error, &error, &has_extent, stripe->nr_sectors);
 		if (unlikely(!bitmap_empty(&error, stripe->nr_sectors))) {
-			btrfs_err(fs_info,
+			btrfs_err_rl(fs_info,
 "scrub: unrepaired sectors detected, full stripe %llu data stripe %u errors %*pbl",
-				  full_stripe_start, i, stripe->nr_sectors,
-				  &error);
-			ret = -EIO;
-			goto out;
+				     full_stripe_start, i, stripe->nr_sectors,
+				     &error);
+			bitmap_or(&bad_bitmap, &bad_bitmap, &error,
+				  stripe->nr_sectors);
 		}
 		bitmap_or(&extent_bitmap, &extent_bitmap, &has_extent,
 			  stripe->nr_sectors);
+	}
+
+	nr_bad = hweight_long(bad_bitmap);
+	if (sctx->is_dev_replace)
+		atomic64_add(nr_bad, &fs_info->dev_replace.num_uncorrectable_read_errors);
+	/* These sectors of P/Q can't be verified. */
+	spin_lock(&sctx->stat_lock);
+	sctx->stat.uncorrectable_errors += nr_bad;
+	spin_unlock(&sctx->stat_lock);
+
+	extent_bitmap &= ~bad_bitmap;
+	if (!extent_bitmap) {
+		ret = 0;
+		goto out;
 	}
 
 	/* Now we can check and regenerate the P/Q stripe. */
