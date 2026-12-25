@@ -2183,6 +2183,13 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 
 	ASSERT(sctx->raid56_data_stripes);
 
+	/*
+	 * The only thing to do here is to rewrite P/Q if they are wrong.  The
+	 * data stripes are verified by the scrub of their own devices.
+	 */
+	if (sctx->readonly)
+		return 0;
+
 	spin_lock(&bg->lock);
 	if (test_bit(BLOCK_GROUP_FLAG_REMOVED, &bg->runtime_flags)) {
 		spin_unlock(&bg->lock);
