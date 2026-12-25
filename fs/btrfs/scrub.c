@@ -2145,6 +2145,13 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	ASSERT(sctx->raid56_data_stripes);
 
 	/*
+	 * The only thing to do here is to rewrite P/Q if they are wrong.  The
+	 * data stripes are verified by the scrub of their own devices.
+	 */
+	if (sctx->readonly)
+		return 0;
+
+	/*
 	 * For data stripe search, we cannot reuse the same extent/csum paths,
 	 * as the data stripe bytenr may be smaller than previous extent.  Thus
 	 * we have to use our own extent/csum paths.
