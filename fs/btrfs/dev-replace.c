@@ -347,9 +347,10 @@ int btrfs_run_dev_replace(struct btrfs_trans_handle *trans)
 	struct btrfs_dev_replace_item *ptr;
 	struct btrfs_dev_replace *dev_replace = &fs_info->dev_replace;
 
+	/* While writes go to a target, too, always save num_write_errors. */
 	down_read(&dev_replace->rwsem);
 	if (!dev_replace->is_valid ||
-	    !dev_replace->item_needs_writeback) {
+	    (!dev_replace->item_needs_writeback && !dev_replace->tgtdev)) {
 		up_read(&dev_replace->rwsem);
 		return 0;
 	}
@@ -935,6 +936,13 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 			break;
 		}
 	}
+
+	/*
+	 * The scrub checks this after each block group that it copies, but the
+	 * target also gets a duplicate of every other write to the source.
+	 */
+	if (!scrub_ret && atomic64_read(&dev_replace->num_write_errors) > 0)
+		scrub_ret = -EIO;
 
 	down_write(&dev_replace->rwsem);
 	dev_replace->replace_state =

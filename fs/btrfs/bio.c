@@ -327,9 +327,13 @@ static void btrfs_log_dev_io_error(const struct bio *bio, struct btrfs_device *d
 {
 	blk_status_t sts = bio->bi_status;
 
-	if (!dev || !dev->bdev)
+	if (!dev || unlikely(sts == BLK_STS_OK))
 		return;
-	if (unlikely(sts == BLK_STS_OK))
+	/* A replace must not finish if its target lacks anything. */
+	if (btrfs_op(bio) == BTRFS_MAP_WRITE &&
+	    test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &dev->dev_state))
+		atomic64_inc(&dev->fs_info->dev_replace.num_write_errors);
+	if (!dev->bdev)
 		return;
 	if (unlikely(sts != BLK_STS_IOERR && sts != BLK_STS_TARGET &&
 		     sts != BLK_STS_MEDIUM && sts != BLK_STS_PROTECTION)) {
@@ -1025,6 +1029,9 @@ void btrfs_submit_repair_write(struct btrfs_bio *bbio, int mirror_num, bool dev_
 	return;
 
 fail:
+	/* No device sees this bio, so btrfs_log_dev_io_error() won't count it. */
+	if (dev_replace)
+		atomic64_inc(&fs_info->dev_replace.num_write_errors);
 	btrfs_bio_counter_dec(fs_info);
 	btrfs_bio_end_io(bbio, errno_to_blk_status(ret));
 }
