@@ -1949,6 +1949,38 @@ static void submit_initial_group_read(struct scrub_ctx *sctx,
 	blk_finish_plug(&plug);
 }
 
+/*
+ * Copy sectors of a RAID56 stripe that can't be repaired or, for P/Q, computed
+ * as they are from the source of a replace to its target.  Without them, no other
+ * sector of their columns could be rebuilt, even if the source allows that.
+ */
+static void scrub_copy_unrepaired(struct scrub_ctx *sctx, u64 physical,
+				  unsigned long bitmap)
+{
+	struct btrfs_fs_info *fs_info = sctx->fs_info;
+	struct btrfs_dev_replace *dev_replace = &fs_info->dev_replace;
+	const u32 sectorsize = fs_info->sectorsize;
+	void *buf;
+	int i;
+
+	if (!bitmap || !dev_replace->srcdev->bdev)
+		return;
+	buf = kmalloc(sectorsize, GFP_KERNEL);
+	if (!buf)
+		return;
+	for_each_set_bit(i, &bitmap, BTRFS_STRIPE_LEN >> fs_info->sectorsize_bits) {
+		const sector_t sector = (physical + i * sectorsize) >> SECTOR_SHIFT;
+
+		if (bdev_rw_virt(dev_replace->srcdev->bdev, sector, buf,
+				 sectorsize, REQ_OP_READ))
+			continue;
+		if (bdev_rw_virt(sctx->wr_tgtdev->bdev, sector, buf, sectorsize,
+				 REQ_OP_WRITE))
+			atomic64_inc(&dev_replace->num_write_errors);
+	}
+	kfree(buf);
+}
+
 static int flush_scrub_stripes(struct scrub_ctx *sctx)
 {
 	struct btrfs_fs_info *fs_info = sctx->fs_info;
@@ -2002,6 +2034,9 @@ static int flush_scrub_stripes(struct scrub_ctx *sctx)
 			atomic64_add(bitmap_weight_and(&has_extent, &error, stripe->nr_sectors),
 				     &fs_info->dev_replace.num_uncorrectable_read_errors);
 			scrub_write_sectors(sctx, stripe, good, true);
+			if (sctx->raid56_data_stripes)
+				scrub_copy_unrepaired(sctx, stripe->physical,
+						      has_extent & error);
 		}
 	}
 
@@ -2089,7 +2124,7 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 				      struct btrfs_device *scrub_dev,
 				      struct btrfs_block_group *bg,
 				      struct btrfs_chunk_map *map,
-				      u64 full_stripe_start)
+				      u64 full_stripe_start, u64 parity_physical)
 {
 	DECLARE_COMPLETION_ONSTACK(io_done);
 	struct btrfs_fs_info *fs_info = sctx->fs_info;
@@ -2213,8 +2248,10 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	}
 
 	nr_bad = hweight_long(bad_bitmap);
-	if (sctx->is_dev_replace)
+	if (sctx->is_dev_replace) {
 		atomic64_add(nr_bad, &fs_info->dev_replace.num_uncorrectable_read_errors);
+		scrub_copy_unrepaired(sctx, parity_physical, bad_bitmap);
+	}
 	/* These sectors of P/Q can't be verified. */
 	spin_lock(&sctx->stat_lock);
 	sctx->stat.uncorrectable_errors += nr_bad;
@@ -2537,7 +2574,7 @@ static noinline_for_stack int scrub_stripe(struct scrub_ctx *sctx,
 			/* it is parity strip */
 			stripe_logical += chunk_logical;
 			ret = scrub_raid56_parity_stripe(sctx, scrub_dev, bg,
-							 map, stripe_logical);
+							 map, stripe_logical, physical);
 			spin_lock(&sctx->stat_lock);
 			sctx->stat.last_physical = min(physical + BTRFS_STRIPE_LEN,
 						       physical_end);
