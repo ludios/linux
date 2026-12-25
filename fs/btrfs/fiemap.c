@@ -641,6 +641,7 @@ static int extent_fiemap(struct btrfs_inode *inode,
 	struct fiemap_cache cache = { 0 };
 	struct btrfs_backref_share_check_ctx *backref_ctx;
 	u64 last_extent_end = 0;
+	u64 restart_offset = 0;
 	u64 prev_extent_end;
 	u64 range_start;
 	u64 range_end;
@@ -688,6 +689,7 @@ restart:
 		struct extent_buffer *leaf = path->nodes[0];
 		struct btrfs_file_extent_item *ei;
 		struct btrfs_key key;
+		u64 item_start;
 		u64 extent_end;
 		u64 extent_len;
 		u64 extent_offset = 0;
@@ -735,6 +737,11 @@ restart:
 			}
 		}
 
+		/*
+		 * After a restart, don't report again the part of a prealloc
+		 * extent or of a hole that we have emitted already.
+		 */
+		item_start = max(key.offset, restart_offset);
 		extent_len = extent_end - key.offset;
 		ei = btrfs_item_ptr(leaf, path->slots[0],
 				    struct btrfs_file_extent_item);
@@ -760,15 +767,16 @@ restart:
 			ret = fiemap_process_hole(inode, fieinfo, &cache,
 						  &delalloc_cached_state,
 						  backref_ctx,
-						  disk_bytenr, extent_offset,
-						  extent_gen, key.offset,
+						  disk_bytenr,
+						  extent_offset + item_start - key.offset,
+						  extent_gen, item_start,
 						  extent_end - 1);
 		} else if (disk_bytenr == 0) {
 			/* We have an explicit hole. */
 			ret = fiemap_process_hole(inode, fieinfo, &cache,
 						  &delalloc_cached_state,
 						  backref_ctx, 0, 0, 0,
-						  key.offset, extent_end - 1);
+						  item_start, extent_end - 1);
 		} else {
 			/* We have a regular extent. */
 			if (fieinfo->fi_extents_max) {
@@ -851,8 +859,15 @@ out_unlock:
 		ret = flush_fiemap_cache(fieinfo, &cache);
 		if (ret)
 			goto out;
+		/*
+		 * We may have gone past the range, as we report prealloc extents
+		 * and holes until their end.
+		 */
+		if (cache.next_search_offset >= range_end)
+			goto out;
 		len -= cache.next_search_offset - start;
 		start = cache.next_search_offset;
+		restart_offset = start;
 		goto restart;
 	} else if (ret < 0) {
 		goto out;
