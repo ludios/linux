@@ -2311,6 +2311,7 @@ int btrfs_rm_device(struct btrfs_fs_info *fs_info,
 	struct btrfs_device *device;
 	struct btrfs_fs_devices *cur_devices;
 	struct btrfs_fs_devices *fs_devices = fs_info->fs_devices;
+	struct btrfs_chunk_map *map;
 	u64 num_devices;
 	int ret = 0;
 
@@ -2364,6 +2365,18 @@ int btrfs_rm_device(struct btrfs_fs_info *fs_info,
 	ret = btrfs_shrink_device(device, 0);
 	if (ret)
 		goto error_undo;
+
+	/*
+	 * If a chunk was being trimmed when it was removed, its map stays until
+	 * that is done.  Then nobody can find the device any more, but reads
+	 * that did so before can still wait for it.  Wait for all of that here,
+	 * where no transaction is open and the device isn't wiped yet.
+	 */
+	while ((map = btrfs_find_chunk_map_of_device(fs_info, device))) {
+		btrfs_free_chunk_map(map);
+		schedule_timeout_uninterruptible(msecs_to_jiffies(20));
+	}
+	btrfs_wait_for_dev_io(fs_info);
 
 	trans = btrfs_start_transaction(fs_info->chunk_root, 0);
 	if (IS_ERR(trans)) {
@@ -3117,6 +3130,7 @@ error_sysfs:
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
 	btrfs_drop_chunk_maps_of_device(device);
 	synchronize_rcu();
+	btrfs_wait_for_dev_io(fs_info);
 error_trans:
 	btrfs_end_transaction(trans);
 error_free_zone:

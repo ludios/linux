@@ -31,6 +31,7 @@ bool btrfs_finish_block_group_to_copy(struct btrfs_device *srcdev,
 				      u64 physical);
 int btrfs_dev_io_start(struct btrfs_fs_info *fs_info);
 void btrfs_dev_io_end(struct btrfs_fs_info *fs_info, int idx);
+void btrfs_wait_for_dev_io(struct btrfs_fs_info *fs_info);
 
 
 #endif
