@@ -4500,6 +4500,13 @@ void __cold close_ctree(struct btrfs_fs_info *fs_info)
 	btrfs_flush_workqueue(fs_info->workers);
 
 	/*
+	 * The end_io functions of RAID56 data bios run in this queue. After they
+	 * have finished an ordered extent, they can still hold the last
+	 * reference on it, and dropping that adds a delayed iput for the inode.
+	 */
+	flush_workqueue(fs_info->rmw_workers);
+
+	/*
 	 * When finishing a compressed write bio we schedule a work queue item
 	 * to finish an ordered extent - end_bbio_compressed_write()
 	 * calls btrfs_finish_ordered_extent() which in turns does a call to
