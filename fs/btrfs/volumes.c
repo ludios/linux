@@ -780,6 +780,41 @@ static bool should_rename_device(const struct btrfs_device *dev)
 }
 
 /*
+ * Return true if the registered name of a device no longer leads to it.
+ *
+ * The caller holds uuid_mutex, but that doesn't keep a device of a mounted
+ * filesystem from being removed, so copy the name under device_list_mutex.  The
+ * lookup must be done without that mutex, as it can take locks of other
+ * filesystems.
+ */
+static bool device_name_is_stale(struct btrfs_fs_devices *fs_devices,
+				 const struct btrfs_dev_lookup_args *args,
+				 const char *path, dev_t path_devt)
+{
+	const struct btrfs_device *device;
+	const char *old_name;
+	char *name = NULL;
+	dev_t name_devt;
+	bool ret;
+
+	mutex_lock(&fs_devices->device_list_mutex);
+	device = btrfs_find_device(fs_devices, args);
+	if (device && device->devt == path_devt) {
+		old_name = rcu_dereference_protected(device->name,
+				lockdep_is_held(&fs_devices->device_list_mutex));
+		if (old_name && strcmp(old_name, path) != 0)
+			name = kstrdup(old_name, GFP_NOFS);
+	}
+	mutex_unlock(&fs_devices->device_list_mutex);
+	if (!name)
+		return false;
+
+	ret = (lookup_bdev(name, &name_devt) != 0 || name_devt != path_devt);
+	kfree(name);
+	return ret;
+}
+
+/*
  * Add new device to list of registered devices
  *
  * Returns:
@@ -798,6 +833,7 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 	dev_t path_devt;
 	int ret;
 	bool same_fsid_diff_dev = false;
+	bool stale_name = false;
 	bool has_metadata_uuid = (btrfs_super_incompat_flags(disk_super) &
 		BTRFS_FEATURE_INCOMPAT_METADATA_UUID);
 
@@ -843,6 +879,8 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 			.devid = devid,
 			.uuid = disk_super->dev_item.uuid,
 		};
+
+		stale_name = device_name_is_stale(fs_devices, &args, path, path_devt);
 
 		mutex_lock(&fs_devices->device_list_mutex);
 		device = btrfs_find_device(fs_devices, &args);
@@ -899,7 +937,7 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 				MAJOR(path_devt), MINOR(path_devt),
 				current->comm, task_pid_nr(current));
 
-	} else if (!device->name || device->devt != path_devt ||
+	} else if (!device->name || device->devt != path_devt || stale_name ||
 		   should_rename_device(device)) {
 		const char *old_name;
 
@@ -986,7 +1024,9 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 		rcu_assign_pointer(device->name, name);
 		kfree_rcu_mightsleep(old_name);
 
-		if (test_bit(BTRFS_DEV_STATE_MISSING, &device->dev_state)) {
+		/* With a bdev, btrfs_remove_bdev() set it, and the bdev is dead. */
+		if (test_bit(BTRFS_DEV_STATE_MISSING, &device->dev_state) &&
+		    !device->bdev) {
 			fs_devices->missing_devices--;
 			clear_bit(BTRFS_DEV_STATE_MISSING, &device->dev_state);
 		}
