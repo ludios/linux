@@ -1335,6 +1335,11 @@ int btrfs_rebuild_free_space_tree(struct btrfs_fs_info *fs_info)
 	struct rb_node *node;
 	int ret;
 
+	/*
+	 * Do everything in a single transaction. While we are rebuilding,
+	 * btrfs_run_delayed_refs() doesn't run anything, so a commit before we
+	 * are done would write trees whose blocks have no extent items.
+	 */
 	trans = btrfs_start_transaction(free_space_root, 1);
 	if (IS_ERR(trans))
 		return PTR_ERR(trans);
@@ -1352,12 +1357,23 @@ int btrfs_rebuild_free_space_tree(struct btrfs_fs_info *fs_info)
 	node = rb_first_cached(&fs_info->block_group_cache_tree);
 	while (node) {
 		struct btrfs_block_group *block_group;
+		bool skip;
 
 		block_group = rb_entry(node, struct btrfs_block_group,
 				       cache_node);
 
-		if (test_bit(BLOCK_GROUP_FLAG_FREE_SPACE_ADDED,
-			     &block_group->runtime_flags))
+		/*
+		 * Skip block groups created by this transaction: their items
+		 * are added by btrfs_create_pending_block_groups(), or already
+		 * were.
+		 */
+		mutex_lock(&block_group->free_space_lock);
+		skip = test_bit(BLOCK_GROUP_FLAG_NEEDS_FREE_SPACE,
+				&block_group->runtime_flags) ||
+		       test_bit(BLOCK_GROUP_FLAG_FREE_SPACE_ADDED,
+				&block_group->runtime_flags);
+		mutex_unlock(&block_group->free_space_lock);
+		if (skip)
 			goto next;
 
 		ret = populate_free_space_tree(trans, block_group);
@@ -1367,14 +1383,6 @@ int btrfs_rebuild_free_space_tree(struct btrfs_fs_info *fs_info)
 			goto out_clear;
 		}
 next:
-		if (btrfs_should_end_transaction(trans)) {
-			btrfs_end_transaction(trans);
-			trans = btrfs_start_transaction(free_space_root, 1);
-			if (IS_ERR(trans)) {
-				ret = PTR_ERR(trans);
-				goto out_clear;
-			}
-		}
 		node = rb_next(node);
 	}
 
@@ -1406,13 +1414,10 @@ static int __add_block_group_free_space(struct btrfs_trans_handle *trans,
 	 * While rebuilding the free space tree we may allocate new metadata
 	 * block groups while modifying the free space tree.
 	 *
-	 * Because during the rebuild (at btrfs_rebuild_free_space_tree()) we
-	 * can use multiple transactions, every time btrfs_end_transaction() is
-	 * called at btrfs_rebuild_free_space_tree() we finish the creation of
-	 * new block groups by calling btrfs_create_pending_block_groups(), and
-	 * that in turn calls us, through add_block_group_free_space(), to add
-	 * a free space info item and a free space extent item for the block
-	 * group.
+	 * If btrfs_create_pending_block_groups() finishes the creation of such
+	 * a block group before the rebuild is done, it calls us, through
+	 * btrfs_add_block_group_free_space(), to add a free space info item and
+	 * a free space extent item for the block group.
 	 *
 	 * Then later btrfs_rebuild_free_space_tree() may find such new block
 	 * groups and processes them with populate_free_space_tree(), which can
