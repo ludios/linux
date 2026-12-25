@@ -4883,8 +4883,7 @@ static int btrfs_rmdir(struct inode *vfs_dir, struct dentry *dentry)
 	 * This is because we can't unlink other roots when replaying the dir
 	 * deletes for directory foo.
 	 */
-	if (inode->last_unlink_trans >= trans->transid)
-		btrfs_record_snapshot_destroy(trans, dir);
+	btrfs_record_dir_removal(trans, dir, inode);
 
 	if (unlikely(btrfs_ino(inode) == BTRFS_EMPTY_SUBVOL_DIR_OBJECTID)) {
 		ret = btrfs_unlink_subvol(trans, dir, dentry);
@@ -8655,6 +8654,11 @@ static int btrfs_rename(struct mnt_idmap *idmap,
 			}
 			BUG_ON(new_inode->i_nlink == 0);
 		} else {
+			/* As in btrfs_rmdir(). */
+			if (S_ISDIR(new_inode->i_mode))
+				btrfs_record_dir_removal(trans, BTRFS_I(new_dir),
+							 BTRFS_I(new_inode));
+
 			btrfs_record_replaced_inode(trans, BTRFS_I(new_inode),
 						    BTRFS_I(old_inode),
 						    BTRFS_I(old_dir));
