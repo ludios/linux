@@ -8572,6 +8572,13 @@ static int btrfs_rename(struct mnt_idmap *idmap,
 	if (ret)
 		goto out_fail;
 
+	/*
+	 * btrfs_log_new_name() logs that the old name is gone, but not the
+	 * whiteout that takes its place.
+	 */
+	if (flags & RENAME_WHITEOUT)
+		btrfs_set_log_full_commit(trans);
+
 	BTRFS_I(old_inode)->dir_index = 0ULL;
 	if (unlikely(old_ino == BTRFS_FIRST_FREE_OBJECTID)) {
 		/* force full log commit if subvolume involved. */
