@@ -4086,6 +4086,7 @@ int write_all_supers(struct btrfs_fs_info *fs_info, int max_mirrors)
 	int do_barriers;
 	int max_errors;
 	int total_errors = 0;
+	int nr_written = 0;
 	u64 flags;
 
 	do_barriers = !btrfs_test_opt(fs_info, NOBARRIER);
@@ -4177,9 +4178,15 @@ int write_all_supers(struct btrfs_fs_info *fs_info, int max_mirrors)
 		ret = wait_dev_supers(dev, max_mirrors);
 		if (ret)
 			total_errors++;
+		else if (!test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &dev->dev_state))
+			nr_written++;
 	}
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
-	if (unlikely(total_errors > max_errors)) {
+	/*
+	 * max_errors also counts missing and seed devices, which weren't
+	 * written to, so check that at least one device has the super block.
+	 */
+	if (unlikely(total_errors > max_errors || nr_written == 0)) {
 		btrfs_handle_fs_error(fs_info, -EIO,
 				      "%d errors while writing supers",
 				      total_errors);
