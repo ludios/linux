@@ -2946,23 +2946,26 @@ int scrub_enumerate_chunks(struct scrub_ctx *sctx,
 		}
 
 		scrub_pause_off(fs_info);
-		down_write(&dev_replace->rwsem);
-		dev_replace->cursor_right = found_key.offset + dev_extent_len;
-		dev_replace->cursor_left = found_key.offset;
-		dev_replace->item_needs_writeback = 1;
-		up_write(&dev_replace->rwsem);
+		if (sctx->is_dev_replace) {
+			down_write(&dev_replace->rwsem);
+			dev_replace->cursor_right = found_key.offset + dev_extent_len;
+			dev_replace->cursor_left = found_key.offset;
+			dev_replace->item_needs_writeback = 1;
+			up_write(&dev_replace->rwsem);
+		}
 
 		ret = scrub_chunk(sctx, cache, scrub_dev, found_key.offset,
 				  dev_extent_len);
-		if (sctx->is_dev_replace &&
-		    !btrfs_finish_block_group_to_copy(dev_replace->srcdev,
-						      cache, found_key.offset))
-			ro_set = 0;
+		if (sctx->is_dev_replace) {
+			if (!btrfs_finish_block_group_to_copy(dev_replace->srcdev,
+							      cache, found_key.offset))
+				ro_set = 0;
 
-		down_write(&dev_replace->rwsem);
-		dev_replace->cursor_left = dev_replace->cursor_right;
-		dev_replace->item_needs_writeback = 1;
-		up_write(&dev_replace->rwsem);
+			down_write(&dev_replace->rwsem);
+			dev_replace->cursor_left = dev_replace->cursor_right;
+			dev_replace->item_needs_writeback = 1;
+			up_write(&dev_replace->rwsem);
+		}
 
 		if (ro_set)
 			btrfs_dec_block_group_ro(cache);
