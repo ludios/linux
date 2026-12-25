@@ -3536,7 +3536,10 @@ int btrfs_qgroup_inherit(struct btrfs_trans_handle *trans, u64 srcid,
 			if (ret)
 				goto unlock;
 		}
-		if (srcid) {
+		if (srcid && !*i_qgroups) {
+			/* It was deleted, but the source may have others. */
+			need_rescan = true;
+		} else if (srcid) {
 			/* Check if we can do a quick inherit. */
 			ret = qgroup_snapshot_quick_inherit(fs_info, srcid, *i_qgroups);
 			if (ret < 0)
