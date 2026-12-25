@@ -5521,8 +5521,16 @@ static int get_inode_size_to_log(struct btrfs_trans_handle *trans,
 	 * data loss when replaying a log due to previously doing a write that
 	 * expands the inode's size and logging a new name immediately after.
 	 */
-	if (*size_ret > inode->vfs_inode.i_size)
+	if (*size_ret > inode->vfs_inode.i_size) {
 		*size_ret = inode->vfs_inode.i_size;
+		/*
+		 * If the inode was logged before, the log can have extents
+		 * beyond the new size. Log replay truncates the file first and
+		 * then adds these, and they become visible when the file grows.
+		 */
+		if (data_race(inode->logged_trans) == trans->transid)
+			btrfs_set_log_full_commit(trans);
+	}
 
 	btrfs_release_path(path);
 	return 0;
