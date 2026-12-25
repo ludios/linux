@@ -1852,6 +1852,11 @@ static int btrfs_search_path_in_tree_user(struct mnt_idmap *idmap,
 	 * construct the path in from the bottom up.
 	 */
 	if (dirid != upper_limit) {
+		/* The loop checks the directories below this one. */
+		ret = inode_permission(idmap, inode, MAY_READ | MAY_EXEC);
+		if (ret)
+			return ret;
+
 		ptr = &args->path[BTRFS_INO_LOOKUP_USER_PATH_MAX - 1];
 
 		root = btrfs_get_fs_root(fs_info, treeid, true);
@@ -1895,7 +1900,7 @@ static int btrfs_search_path_in_tree_user(struct mnt_idmap *idmap,
 			 * btree and lock the same leaf.
 			 */
 			btrfs_release_path(path);
-			temp_inode = btrfs_iget(key.offset, root);
+			temp_inode = btrfs_iget(key.objectid, root);
 			if (IS_ERR(temp_inode)) {
 				ret = PTR_ERR(temp_inode);
 				goto out_put;
