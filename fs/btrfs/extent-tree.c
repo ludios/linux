@@ -4093,7 +4093,7 @@ static int can_allocate_chunk_zoned(struct btrfs_fs_info *fs_info,
 
 		if (ret == 1)
 			return 0;
-		else if (ret < 0)
+		else if (ret < 0 && ret != -EAGAIN)
 			return ret;
 	}
 
