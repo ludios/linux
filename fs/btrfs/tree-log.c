@@ -8237,8 +8237,13 @@ void btrfs_log_new_name(struct btrfs_trans_handle *trans,
 	 * dir entry deleted. This is needed because we will also log the new
 	 * name of the renamed inode, so we need to make sure that after log
 	 * replay we don't end up with both the new and old dir entries existing.
+	 * Don't look at ->logged_trans for this: it's 0 if the directory was
+	 * evicted and loaded again after it was logged.
 	 */
-	if (old_dir && old_dir->logged_trans == trans->transid) {
+	ret = old_dir ? inode_logged(trans, old_dir, NULL) : 0;
+	if (ret < 0)
+		goto out;
+	if (ret) {
 		struct btrfs_root *log = old_dir->root->log_root;
 		struct btrfs_path *path;
 		struct fscrypt_name fname;
