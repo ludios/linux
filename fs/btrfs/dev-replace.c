@@ -1029,9 +1029,8 @@ error:
 	/*
 	 * this is again a consistent state where no dev_replace procedure
 	 * is running, the target device is part of the filesystem, the
-	 * source device is not part of the filesystem anymore and its 1st
-	 * superblock is scratched out so that it is no longer marked to
-	 * belong to this filesystem.
+	 * source device is not part of the filesystem anymore, and its
+	 * superblocks are scratched out below, once this is committed.
 	 */
 	mutex_unlock(&fs_info->chunk_mutex);
 	mutex_unlock(&fs_devices->device_list_mutex);
@@ -1039,20 +1038,24 @@ error:
 	/* replace the sysfs entry */
 	btrfs_sysfs_remove_device(src_device);
 	btrfs_sysfs_update_devid(tgt_device);
-	if (test_bit(BTRFS_DEV_STATE_WRITEABLE, &src_device->dev_state))
-		btrfs_scratch_superblocks(fs_info, src_device);
 
 	/* write back the superblocks */
 	trans = btrfs_start_transaction(root, 0);
-	if (!IS_ERR(trans))
-		btrfs_commit_transaction(trans);
+	if (IS_ERR(trans))
+		ret = PTR_ERR(trans);
+	else
+		ret = btrfs_commit_transaction(trans);
+
+	/* Until the commit, the filesystem can't be mounted without the source. */
+	if (!ret && test_bit(BTRFS_DEV_STATE_WRITEABLE, &src_device->dev_state))
+		btrfs_scratch_superblocks(fs_info, src_device);
 
 	btrfs_wait_for_dev_io(fs_info);
 	mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
 
 	btrfs_rm_dev_replace_free_srcdev(src_device);
 
-	return 0;
+	return ret;
 }
 
 /*
