@@ -5557,6 +5557,8 @@ done:
 	args.length = (cur_offset < end_offset) ? end_offset - cur_offset : 0;
 	args.buf_size = buf_used;
 
+	/* The last search may have left 1 in ret. */
+	ret = 0;
 	if (copy_to_user(argp, &args, sizeof(args)))
 		ret = -EFAULT;
 
