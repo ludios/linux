@@ -940,8 +940,12 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 		}
 	}
 
-	/* The scrub checks this only after each block group that it copies. */
-	if (!scrub_ret && atomic64_read(&dev_replace->num_write_errors) > 0)
+	/*
+	 * The scrub checks this only after each block group that it copies.  A
+	 * target that was unplugged may not have seen a write since.
+	 */
+	if (!scrub_ret && (atomic64_read(&dev_replace->num_write_errors) > 0 ||
+			   !disk_live(tgt_device->bdev->bd_disk)))
 		scrub_ret = -EIO;
 
 	down_write(&dev_replace->rwsem);
