@@ -217,6 +217,22 @@ no_valid_dev_replace_entry_found:
 			set_bit(BTRFS_DEV_STATE_IN_FS_METADATA,
 				&dev_replace->tgtdev->dev_state);
 		}
+		/*
+		 * While the target is missing, it doesn't get what is written.
+		 * So when it is back, everything must be copied again.
+		 */
+		if (!dev_replace->tgtdev || !dev_replace->tgtdev->bdev) {
+			dev_replace->cursor_left = 0;
+			dev_replace->committed_cursor_left = 0;
+			dev_replace->cursor_left_last_write_of_item = 0;
+			dev_replace->cursor_right = 0;
+			dev_replace->item_needs_writeback = 1;
+		}
+		/* Old errors don't matter if everything is copied again. */
+		if (!dev_replace->cursor_left) {
+			atomic64_set(&dev_replace->num_write_errors, 0);
+			atomic64_set(&dev_replace->num_uncorrectable_read_errors, 0);
+		}
 		break;
 	}
 
@@ -1228,6 +1244,7 @@ void btrfs_dev_replace_suspend_for_unmount(struct btrfs_fs_info *fs_info)
 int btrfs_resume_dev_replace_async(struct btrfs_fs_info *fs_info)
 {
 	struct task_struct *task;
+	struct btrfs_trans_handle *trans;
 	struct btrfs_dev_replace *dev_replace = &fs_info->dev_replace;
 
 	down_write(&dev_replace->rwsem);
@@ -1250,10 +1267,19 @@ int btrfs_resume_dev_replace_async(struct btrfs_fs_info *fs_info)
 			   "cannot continue dev_replace, tgtdev is missing");
 		btrfs_info(fs_info,
 			   "you may cancel the operation after 'mount -o degraded'");
+		btrfs_info(fs_info,
+			   "it starts over once the filesystem is mounted with tgtdev");
 		dev_replace->replace_state =
 					BTRFS_IOCTL_DEV_REPLACE_STATE_SUSPENDED;
 		up_write(&dev_replace->rwsem);
-		return 0;
+		/*
+		 * Save that the replace starts over, see btrfs_init_dev_replace(),
+		 * before anybody can write: an fsync wouldn't do that.
+		 */
+		trans = btrfs_start_transaction(fs_info->tree_root, 0);
+		if (IS_ERR(trans))
+			return PTR_ERR(trans);
+		return btrfs_commit_transaction(trans);
 	}
 	up_write(&dev_replace->rwsem);
 
