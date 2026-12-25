@@ -5671,6 +5671,12 @@ static int btrfs_log_holes(struct btrfs_trans_handle *trans,
 	return 0;
 }
 
+/* An inode that had, in the last committed transaction, a name we are logging. */
+struct btrfs_ref_conflict {
+	u64 ino;
+	u64 parent;
+};
+
 /*
  * When we are logging a new inode X, check if it doesn't have a reference that
  * matches the reference from some other inode Y created in a past transaction
@@ -5712,12 +5718,31 @@ static int btrfs_log_holes(struct btrfs_trans_handle *trans,
  *
  * The snapshot delete, rmdir of x, mkdir of a new x and the fsync all happen in
  * the same transaction.
+ *
+ * An item can have several names (all the hard links of X in one directory, for
+ * example), and each one may have belonged to a different inode, so all of them
+ * have to be checked:
+ *
+ * echo 1 > /mnt/a
+ * echo 2 > /mnt/b
+ * sync
+ * mv /mnt/a /mnt/a2
+ * mv /mnt/b /mnt/b2
+ * echo 3 > /mnt/a
+ * ln /mnt/a /mnt/b
+ * xfs_io -c fsync /mnt/a
+ * <power fail>
+ *
+ * Return the number of inodes stored in @conflicts, which doesn't include the
+ * inode being fsynced since it's logged anyway, or a negative value on error or
+ * if a transaction commit is needed.
  */
 static int btrfs_check_ref_name_override(struct extent_buffer *eb,
 					 const int slot,
 					 const struct btrfs_key *key,
 					 struct btrfs_inode *inode,
-					 u64 *other_ino, u64 *other_parent)
+					 const struct btrfs_log_ctx *ctx,
+					 struct btrfs_ref_conflict *conflicts)
 {
 	BTRFS_PATH_AUTO_FREE(search_path);
 	char AUTO_KFREE(name);
@@ -5725,6 +5750,7 @@ static int btrfs_check_ref_name_override(struct extent_buffer *eb,
 	u32 item_size = btrfs_item_size(eb, slot);
 	u32 cur_offset = 0;
 	unsigned long ptr = btrfs_item_ptr_offset(eb, slot);
+	int nr_conflicts = 0;
 
 	search_path = btrfs_alloc_path();
 	if (!search_path)
@@ -5780,16 +5806,25 @@ static int btrfs_check_ref_name_override(struct extent_buffer *eb,
 
 			btrfs_dir_item_key_to_cpu(search_path->nodes[0],
 						  di, &di_key);
-			if (di_key.type == BTRFS_INODE_ITEM_KEY) {
-				if (di_key.objectid != key->objectid) {
-					*other_ino = di_key.objectid;
-					*other_parent = parent;
-					return 1;
-				} else {
-					return 0;
-				}
-			} else {
+			if (di_key.type != BTRFS_INODE_ITEM_KEY)
 				return -EAGAIN;
+
+			if (di_key.objectid != key->objectid &&
+			    di_key.objectid != btrfs_ino(ctx->inode)) {
+				int i;
+
+				/* The same inode may have had several of the names. */
+				for (i = 0; i < nr_conflicts; i++) {
+					if (conflicts[i].ino == di_key.objectid)
+						break;
+				}
+				if (i == MAX_CONFLICT_INODES)
+					return BTRFS_LOG_FORCE_COMMIT;
+				if (i == nr_conflicts) {
+					conflicts[i].ino = di_key.objectid;
+					conflicts[i].parent = parent;
+					nr_conflicts++;
+				}
 			}
 		} else if (IS_ERR(di)) {
 			return PTR_ERR(di);
@@ -5799,7 +5834,7 @@ static int btrfs_check_ref_name_override(struct extent_buffer *eb,
 		cur_offset += this_len;
 	}
 
-	return 0;
+	return nr_conflicts;
 }
 
 /*
@@ -6374,16 +6409,15 @@ again:
 			break;
 		} else if (min_key->type == BTRFS_INODE_REF_KEY ||
 			   min_key->type == BTRFS_INODE_EXTREF_KEY) {
-			u64 other_ino = 0;
-			u64 other_parent = 0;
+			struct btrfs_ref_conflict conflicts[MAX_CONFLICT_INODES];
+			int nr_conflicts;
 
-			ret = btrfs_check_ref_name_override(path->nodes[0],
-					path->slots[0], min_key, inode,
-					&other_ino, &other_parent);
-			if (ret < 0) {
-				return ret;
-			} else if (ret > 0 &&
-				   other_ino != btrfs_ino(ctx->inode)) {
+			nr_conflicts = btrfs_check_ref_name_override(path->nodes[0],
+					path->slots[0], min_key, inode, ctx,
+					conflicts);
+			if (nr_conflicts < 0)
+				return nr_conflicts;
+			if (nr_conflicts > 0) {
 				if (ins_nr > 0) {
 					ins_nr++;
 				} else {
@@ -6398,11 +6432,14 @@ again:
 				ins_nr = 0;
 
 				btrfs_release_path(path);
-				ret = add_conflicting_inode(trans, root, path,
-							    other_ino,
-							    other_parent, ctx);
-				if (ret)
-					return ret;
+				for (int i = 0; i < nr_conflicts; i++) {
+					ret = add_conflicting_inode(trans, root, path,
+								    conflicts[i].ino,
+								    conflicts[i].parent,
+								    ctx);
+					if (ret)
+						return ret;
+				}
 				goto next_key;
 			}
 		} else if (min_key->type == BTRFS_XATTR_ITEM_KEY) {
