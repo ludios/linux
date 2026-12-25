@@ -5897,6 +5897,23 @@ static bool need_log_inode(const struct btrfs_trans_handle *trans,
 	return true;
 }
 
+/*
+ * After logging an inode because one of its names is in a directory that we are
+ * logging: if it has other names and got one of them in this transaction, that
+ * one may be in a new directory, which must exist after log replay. Otherwise
+ * the inode is lost if its logged names are removed later in this transaction.
+ * Forces a transaction commit if such a directory isn't in the log.
+ */
+static int check_new_parents_of_links(struct btrfs_trans_handle *trans,
+				      struct btrfs_inode *inode,
+				      struct btrfs_log_ctx *ctx)
+{
+	if (inode->vfs_inode.i_nlink < 2 || inode->last_unlink_trans < trans->transid)
+		return 0;
+
+	return log_all_new_ancestors(trans, inode, NULL, ctx);
+}
+
 struct btrfs_dir_list {
 	u64 ino;
 	struct list_head list;
@@ -6013,6 +6030,8 @@ again:
 			if (type == BTRFS_FT_DIR)
 				log_mode = LOG_INODE_ALL;
 			ret = btrfs_log_inode(trans, di_inode, log_mode, ctx);
+			if (!ret)
+				ret = check_new_parents_of_links(trans, di_inode, ctx);
 			btrfs_add_delayed_iput(di_inode);
 			if (ret)
 				goto out;
@@ -6941,6 +6960,8 @@ static int log_new_delayed_dentries(struct btrfs_trans_handle *trans,
 
 		ctx->log_new_dentries = false;
 		ret = btrfs_log_inode(trans, di_inode, log_mode, ctx);
+		if (!ret)
+			ret = check_new_parents_of_links(trans, di_inode, ctx);
 
 		if (!ret && ctx->log_new_dentries)
 			ret = log_new_dir_dentries(trans, di_inode, ctx);
@@ -8045,6 +8066,9 @@ void btrfs_record_unlink_dir(struct btrfs_trans_handle *trans,
 			     struct btrfs_inode *dir, struct btrfs_inode *inode,
 			     bool for_rename)
 {
+	bool moved;
+	int ret;
+
 	trace_btrfs_record_unlink_dir(trans, dir, inode, for_rename);
 
 	/*
@@ -8058,19 +8082,20 @@ void btrfs_record_unlink_dir(struct btrfs_trans_handle *trans,
 	 * don't log the parents if the file is fully on disk.
 	 */
 	mutex_lock(&inode->log_mutex);
+	moved = for_rename || (inode->vfs_inode.i_nlink > 1 &&
+			       inode->generation < trans->transid &&
+			       inode->last_unlink_trans == trans->transid);
 	inode->last_unlink_trans = trans->transid;
 	mutex_unlock(&inode->log_mutex);
 
-	if (!for_rename)
-		return;
-
 	/*
-	 * If this directory was already logged, any new names will be logged
-	 * with btrfs_log_new_name() and old names will be deleted from the log
-	 * tree with btrfs_del_dir_entries_in_log() or with
-	 * btrfs_del_inode_ref_in_log().
+	 * An unlink needs the same care as a rename if the inode keeps another
+	 * name that it may have got in this transaction: a link followed by an
+	 * unlink moves a file too. But not if the inode is new, too: if it isn't
+	 * in the log, nobody ever fsynced it, and it may be lost. This is common
+	 * for lock files, which are created with a link and an unlink.
 	 */
-	if (inode_logged(trans, dir, NULL) == 1)
+	if (!moved)
 		return;
 
 	/*
@@ -8080,6 +8105,20 @@ void btrfs_record_unlink_dir(struct btrfs_trans_handle *trans,
 	 * btrfs_del_inode_ref_in_log().
 	 */
 	if (inode_logged(trans, inode, NULL) == 1)
+		return;
+
+	/*
+	 * If this directory was already logged, any new names will be logged
+	 * with btrfs_log_new_name() and old names will be deleted from the log
+	 * tree with btrfs_del_dir_entries_in_log() or with
+	 * btrfs_del_inode_ref_in_log(). But in case of a link and an unlink,
+	 * btrfs_log_new_name() didn't log the new name, as the inode wasn't
+	 * logged, so the log must not be used anymore.
+	 */
+	ret = inode_logged(trans, dir, NULL);
+	if (ret != 0 && !for_rename)
+		btrfs_set_log_full_commit(trans);
+	if (ret == 1)
 		return;
 
 	/*
