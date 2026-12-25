@@ -17,6 +17,7 @@
 #include "ctree.h"
 #include "disk-io.h"
 #include "volumes.h"
+#include "block-group.h"
 #include "raid56.h"
 #include "async-thread.h"
 #include "file-item.h"
@@ -1398,11 +1399,31 @@ static void generate_pq_vertical(struct btrfs_raid_bio *rbio, int sectornr)
 		kunmap_local(pointers[stripe]);
 }
 
+/*
+ * Has the running replace copied the block group, so that the target has all
+ * sectors of the data stripe?  Nothing writes to a block group while it is being
+ * copied, so this can't change until our write is done.
+ */
+static bool replace_has_copied(const struct btrfs_raid_bio *rbio)
+{
+	struct btrfs_block_group *bg;
+	bool ret;
+
+	bg = btrfs_lookup_block_group(rbio->bioc->fs_info,
+				      rbio->bioc->full_stripe_logical);
+	if (!bg)
+		return false;
+	ret = test_bit(BLOCK_GROUP_FLAG_REPLACE_COPIED, &bg->runtime_flags);
+	btrfs_put_block_group(bg);
+	return ret;
+}
+
 static int rmw_assemble_write_bios(struct btrfs_raid_bio *rbio,
 				   struct bio_list *bio_list)
 {
 	/* The total sector number inside the full stripe. */
 	int total_sector_nr;
+	bool copied;
 	int sectornr;
 	int stripe;
 	int ret;
@@ -1456,6 +1477,7 @@ static int rmw_assemble_write_bios(struct btrfs_raid_bio *rbio,
 	 * Thus the source stripe number (in replace_stripe_src) should be valid.
 	 */
 	ASSERT(rbio->bioc->replace_stripe_src >= 0);
+	copied = replace_has_copied(rbio);
 
 	for (total_sector_nr = 0; total_sector_nr < rbio->nr_sectors;
 	     total_sector_nr++) {
@@ -1479,15 +1501,26 @@ static int rmw_assemble_write_bios(struct btrfs_raid_bio *rbio,
 			continue;
 		}
 
-		/* This vertical stripe has no data, skip it. */
-		if (!test_bit(sectornr, &rbio->dbitmap))
-			continue;
-
 		if (stripe < rbio->nr_data) {
-			sector = sector_in_rbio(rbio, stripe, sectornr, 1);
+			/*
+			 * P/Q are computed from all sectors of the data stripe,
+			 * no matter whether an extent uses them.  In a block
+			 * group that was allocated after the replace had gone
+			 * past its place, nothing else gives the target those
+			 * that aren't written now, so write them, too.
+			 *
+			 * Not in one that the replace has copied: without a
+			 * checksum, nothing tells if the source has missed an
+			 * earlier write to them, and then the target has the
+			 * only good copy.
+			 */
+			sector = sector_in_rbio(rbio, stripe, sectornr, copied);
 			if (!sector)
 				continue;
 		} else {
+			/* This vertical stripe has no data, skip it. */
+			if (!test_bit(sectornr, &rbio->dbitmap))
+				continue;
 			sector = rbio_stripe_sector(rbio, stripe, sectornr);
 		}
 
