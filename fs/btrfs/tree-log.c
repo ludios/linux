@@ -218,6 +218,10 @@ static int btrfs_log_inode(struct btrfs_trans_handle *trans,
 			   struct btrfs_inode *inode,
 			   enum btrfs_log_mode log_mode,
 			   struct btrfs_log_ctx *ctx);
+static int log_all_new_ancestors(struct btrfs_trans_handle *trans,
+				 struct btrfs_inode *inode,
+				 struct dentry *parent,
+				 struct btrfs_log_ctx *ctx);
 static int link_to_fixup_dir(struct walk_control *wc, u64 objectid);
 static noinline int replay_dir_deletes(struct walk_control *wc,
 				       u64 dirid, bool del_all);
@@ -6398,6 +6402,14 @@ static int log_conflicting_inodes(struct btrfs_trans_handle *trans,
 		 * log with the new name before we unpin it.
 		 */
 		ret = btrfs_log_inode(trans, inode, LOG_INODE_EXISTS, ctx);
+		/*
+		 * The inode's new name may be in a directory created in this
+		 * transaction. Log replay skips a name whose directory doesn't
+		 * exist and deletes an inode without names, so the directory
+		 * must be in the log, too.
+		 */
+		if (!ret)
+			ret = log_all_new_ancestors(trans, inode, NULL, ctx);
 		btrfs_add_delayed_iput(inode);
 		if (ret)
 			break;
@@ -7453,6 +7465,7 @@ out:
 static int log_new_ancestors(struct btrfs_trans_handle *trans,
 			     struct btrfs_root *root,
 			     struct btrfs_path *path,
+			     bool can_log,
 			     struct btrfs_log_ctx *ctx)
 {
 	struct btrfs_key found_key;
@@ -7479,8 +7492,20 @@ static int log_new_ancestors(struct btrfs_trans_handle *trans,
 			return PTR_ERR(inode);
 
 		if (inode->generation >= trans->transid &&
-		    need_log_inode(trans, inode))
-			ret = btrfs_log_inode(trans, inode, LOG_INODE_EXISTS, ctx);
+		    need_log_inode(trans, inode)) {
+			if (can_log)
+				ret = btrfs_log_inode(trans, inode,
+						      LOG_INODE_EXISTS, ctx);
+			else
+				ret = BTRFS_LOG_FORCE_COMMIT;
+		} else if (!can_log && inode_logged(trans, inode, NULL) == 1) {
+			/*
+			 * Whoever logged this directory also logs its new
+			 * ancestors, maybe after us in the same fsync.
+			 */
+			btrfs_add_delayed_iput(inode);
+			return 0;
+		}
 		btrfs_add_delayed_iput(inode);
 		if (ret)
 			return ret;
@@ -7551,6 +7576,15 @@ static int log_new_ancestors_fast(struct btrfs_trans_handle *trans,
 	return ret;
 }
 
+/*
+ * Log all ancestors of an inode that were created in the current transaction
+ * and aren't in the log yet.
+ *
+ * With a NULL @parent, for an inode that isn't the one being fsynced, force a
+ * transaction commit if there is such an ancestor. Logging it here, in
+ * LOG_INODE_EXISTS mode, would make log_new_dir_dentries() skip it later, and
+ * so miss the other new names in it.
+ */
 static int log_all_new_ancestors(struct btrfs_trans_handle *trans,
 				 struct btrfs_inode *inode,
 				 struct dentry *parent,
@@ -7573,9 +7607,11 @@ static int log_all_new_ancestors(struct btrfs_trans_handle *trans,
 	 * For a single hard link case, go through a fast path that does not
 	 * need to iterate the fs/subvolume tree. But not if the inode had a
 	 * link, unlink or rename in the current transaction, since the dentry
-	 * used for the fsync may then be an unlinked one.
+	 * used for the fsync may then be an unlinked one. And not if we have no
+	 * dentry, because we aren't logging the inode that is being fsynced.
 	 */
-	if (inode->vfs_inode.i_nlink < 2 && inode->last_unlink_trans < trans->transid) {
+	if (parent && inode->vfs_inode.i_nlink < 2 &&
+	    inode->last_unlink_trans < trans->transid) {
 		ret = log_new_ancestors_fast(trans, inode, parent, ctx);
 		goto out;
 	}
@@ -7637,7 +7673,7 @@ again:
 		 */
 		memcpy(&search_key, &found_key, sizeof(search_key));
 
-		ret = log_new_ancestors(trans, root, path, ctx);
+		ret = log_new_ancestors(trans, root, path, parent != NULL, ctx);
 		if (ret)
 			goto out;
 		btrfs_release_path(path);
