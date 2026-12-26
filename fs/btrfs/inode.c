@@ -8755,9 +8755,6 @@ static int btrfs_rename(struct mnt_idmap *idmap,
 			btrfs_record_replaced_inode(trans, BTRFS_I(new_inode),
 						    BTRFS_I(old_inode),
 						    BTRFS_I(old_dir));
-			/* The inode may have other names, as in btrfs_unlink(). */
-			btrfs_record_unlink_dir(trans, BTRFS_I(new_dir),
-						BTRFS_I(new_inode), false);
 			ret = btrfs_unlink_inode(trans, BTRFS_I(new_dir),
 						 BTRFS_I(d_inode(new_dentry)),
 						 &new_fname.disk_name);
