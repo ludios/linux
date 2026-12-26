@@ -618,19 +618,6 @@ void btrfs_wait_for_dev_io(struct btrfs_fs_info *fs_info)
 	synchronize_srcu(&fs_info->dev_replace.io_srcu);
 }
 
-static void clear_replace_copied(struct btrfs_fs_info *fs_info)
-{
-	struct rb_node *node;
-
-	read_lock(&fs_info->block_group_cache_lock);
-	for (node = rb_first_cached(&fs_info->block_group_cache_tree); node;
-	     node = rb_next(node))
-		clear_bit(BLOCK_GROUP_FLAG_REPLACE_COPIED,
-			  &rb_entry(node, struct btrfs_block_group,
-				    cache_node)->runtime_flags);
-	read_unlock(&fs_info->block_group_cache_lock);
-}
-
 static int btrfs_dev_replace_start(struct btrfs_fs_info *fs_info,
 		const char *tgtdev_name, u64 srcdevid, const char *srcdev_name,
 		int read_src)
@@ -684,8 +671,6 @@ static int btrfs_dev_replace_start(struct btrfs_fs_info *fs_info,
 	ret = mark_block_group_to_copy(fs_info, src_device);
 	if (ret)
 		goto leave;
-
-	clear_replace_copied(fs_info);
 
 	down_write(&dev_replace->rwsem);
 	dev_replace->replace_task = current;

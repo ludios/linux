@@ -79,10 +79,11 @@ enum btrfs_block_group_flags {
 	BLOCK_GROUP_FLAG_REMOVED,
 	BLOCK_GROUP_FLAG_TO_COPY,
 	/*
-	 * The target of the running device replace has the whole content of the
-	 * block group.  Only cleared when the next replace starts.
+	 * Allocated since the mount, and not copied by a device replace since
+	 * then.  If one is running and has passed the block group already, its
+	 * target only has what was written meanwhile.
 	 */
-	BLOCK_GROUP_FLAG_REPLACE_COPIED,
+	BLOCK_GROUP_FLAG_REPLACE_UNCOPIED,
 	BLOCK_GROUP_FLAG_RELOCATING_REPAIR,
 	BLOCK_GROUP_FLAG_CHUNK_ITEM_INSERTED,
 	BLOCK_GROUP_FLAG_ZONE_IS_ACTIVE,
