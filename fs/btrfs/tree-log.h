@@ -96,8 +96,7 @@ void btrfs_pin_log_trans(struct btrfs_root *root);
 void btrfs_record_replaced_inode(struct btrfs_trans_handle *trans,
 				 struct btrfs_inode *victim,
 				 struct btrfs_inode *inode,
-				 struct btrfs_inode *old_dir,
-				 struct btrfs_inode *new_dir);
+				 struct btrfs_inode *old_dir);
 void btrfs_record_unlink_dir(struct btrfs_trans_handle *trans,
 			     struct btrfs_inode *dir, struct btrfs_inode *inode,
 			     bool for_rename);

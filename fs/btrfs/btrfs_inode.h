@@ -135,11 +135,6 @@ enum {
 	 * done at new_simple_dir(), called from btrfs_lookup_dentry().
 	 */
 	BTRFS_INODE_ROOT_STUB,
-	/*
-	 * Set for a directory while a rename replaces a name in it, if the
-	 * rename won't log the new name. See btrfs_record_replaced_inode().
-	 */
-	BTRFS_INODE_REPLACING_NAME,
 };
 
 /* in memory btrfs inode */
