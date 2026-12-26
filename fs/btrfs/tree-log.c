@@ -8325,7 +8325,9 @@ void btrfs_log_new_name(struct btrfs_trans_handle *trans,
 	 */
 	if (!S_ISDIR(inode->vfs_inode.i_mode)) {
 		set_last_unlink_trans(trans, inode);
-		if (!old_dir && old_dentry->d_parent != parent)
+		/* An open file can be linked after its name was removed. */
+		if (!old_dir && (old_dentry->d_parent != parent ||
+				 d_unhashed(old_dentry)))
 			set_bit(BTRFS_INODE_LINKED_ACROSS_DIRS,
 				&inode->runtime_flags);
 	}
