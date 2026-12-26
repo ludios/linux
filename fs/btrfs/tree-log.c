@@ -758,26 +758,6 @@ static noinline int replay_one_extent(struct walk_control *wc)
 	}
 
 	/*
-	 * If the inode was logged, then truncated and logged again because it got
-	 * a new name, the log has the new i_size and the old extents. We have
-	 * truncated the inode to that i_size already, so don't add what is beyond
-	 * it, or the old data becomes visible when the file grows. Only prealloc
-	 * extents are logged on purpose there.
-	 */
-	if (found_type != BTRFS_FILE_EXTENT_PREALLOC) {
-		const u64 max_end = ALIGN(i_size_read(&inode->vfs_inode),
-					  fs_info->sectorsize);
-
-		if (start >= max_end)
-			goto out;
-		if (extent_end > max_end) {
-			extent_end = max_end;
-			if (nbytes)
-				nbytes = extent_end - start;
-		}
-	}
-
-	/*
 	 * first check to see if we already have this extent in the
 	 * file.  This must be done before the btrfs_drop_extents run
 	 * so we don't try to drop this extent.
@@ -852,10 +832,6 @@ static noinline int replay_one_extent(struct walk_control *wc)
 					    wc->subvol_path->slots[0]);
 	copy_extent_buffer(wc->subvol_path->nodes[0], wc->log_leaf, dest_offset,
 			   (unsigned long)item, sizeof(*item));
-	/* It may be shorter than in the log, see above. */
-	btrfs_set_file_extent_num_bytes(wc->subvol_path->nodes[0],
-			(struct btrfs_file_extent_item *)dest_offset,
-			extent_end - start);
 
 	/*
 	 * We have an explicit hole and NO_HOLES is not enabled. We have added
@@ -5521,6 +5497,8 @@ static int get_inode_size_to_log(struct btrfs_trans_handle *trans,
 {
 	struct btrfs_key key;
 	struct btrfs_inode_item *item;
+	const u64 i_size = i_size_read(&inode->vfs_inode);
+	bool shrunk = false;
 	int ret;
 
 	key.objectid = btrfs_ino(inode);
@@ -5569,11 +5547,26 @@ static int get_inode_size_to_log(struct btrfs_trans_handle *trans,
 	 * data loss when replaying a log due to previously doing a write that
 	 * expands the inode's size and logging a new name immediately after.
 	 */
-	if (*size_ret > inode->vfs_inode.i_size)
-		*size_ret = inode->vfs_inode.i_size;
-
+	if (*size_ret > i_size) {
+		*size_ret = i_size;
+		shrunk = true;
+	}
 	btrfs_release_path(path);
-	return 0;
+
+	/*
+	 * If the inode was logged before, the log can have extents beyond the
+	 * new size. Log replay truncates the file first and then adds these, and
+	 * the old data becomes visible when the file grows. So truncate them, too.
+	 */
+	if (shrunk && data_race(inode->logged_trans) == trans->transid) {
+		ret = truncate_inode_items(trans, inode->root->log_root, inode,
+					   *size_ret, BTRFS_EXTENT_DATA_KEY);
+		/* A compressed inline extent can't be shortened. */
+		if (ret == BTRFS_NEED_TRUNCATE_BLOCK)
+			ret = BTRFS_LOG_FORCE_COMMIT;
+	}
+
+	return ret;
 }
 
 /*
