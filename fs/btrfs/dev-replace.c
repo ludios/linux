@@ -22,6 +22,7 @@
 #include "fs.h"
 #include "accessors.h"
 #include "scrub.h"
+#include "raid56.h"
 
 /*
  * Device replace overview
@@ -969,6 +970,11 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 		btrfs_dev_replace_update_device_in_mapping_tree(fs_info,
 								src_device,
 								tgt_device);
+		/*
+		 * The cached RAID56 stripes have what was read from the source.
+		 * P/Q must match the target from now on.
+		 */
+		btrfs_raid56_forget_chunk(fs_info, 0, U64_MAX);
 	} else {
 		if (scrub_ret != -ECANCELED)
 			btrfs_err(fs_info,
