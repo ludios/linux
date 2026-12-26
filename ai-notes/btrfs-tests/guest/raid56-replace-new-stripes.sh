@@ -25,6 +25,7 @@ for i in $(seq 99); do head -c 16M /dev/zero > $M/y$i; sync; [ -z "$(inchunk $st
 for i in $(seq 1500); do [ $((i % 50)) != 0 ] || { sync; [ $(inchunk $start $len f | wc -l) -lt 200 ] || break; }; fallocate -l 128K $M/f$i || break; dd if=/dev/urandom of=$M/f$i bs=64K count=1 conv=notrunc oflag=direct status=none; done; rm $M/y*
 # the replace needs room for a spare chunk: wait until the empty ones are removed
 for i in $(seq 100); do btrfs filesystem sync $M; [ "$(btrfs filesystem usage -b $M 2>/dev/null | sed -n '/^Unallocated/,$p' | awk '$1=="/dev/vdb"{print $2}')" -lt 400000000 ] || break; sleep 0.2; done
+[ $i != 100 ] || { echo "the empty block groups stay (an open bug, hit when a commit is slow)"; exit 77; }
 btrfs replace status -1 $M | grep "% done" || { echo "BAD: the replace was too fast"; bad=1; }
 n=$(inchunk $start $len f | wc -l); echo "$n of the new files are in the chunk"; [ $n -gt 99 ] || bad=1
 (cd $M && sha256sum f*) > /tmp/sums

@@ -26,11 +26,12 @@ for i in $(seq 99); do head -c 16M /dev/zero > $M/y$i; sync; [ -z "$(inchunk $st
 for i in $(seq 1500); do [ $((i % 50)) != 0 ] || { sync; [ $(inchunk $start $len f | wc -l) -lt 200 ] || break; }; fallocate -l 128K $M/f$i || break; dd if=/dev/urandom of=$M/f$i bs=64K count=1 conv=notrunc oflag=direct status=none; done; rm $M/y*
 # the replace needs room for a spare chunk: wait until the empty ones are removed
 for i in $(seq 100); do btrfs filesystem sync $M; [ "$(btrfs filesystem usage -b $M 2>/dev/null | sed -n '/^Unallocated/,$p' | awk '$1=="/dev/vdb"{print $2}')" -lt 400000000 ] || break; sleep 0.2; done
+[ $i != 100 ] || { echo "the empty block groups stay (an open bug, hit when a commit is slow)"; exit 77; }
 btrfs replace status -1 $M | grep "% done" || { echo "BAD: the replace was too fast"; bad=1; }
 n=$(inchunk $start $len f | wc -l); echo "$n of the new files are in the chunk"; [ $n -gt 99 ] || bad=1
 (cd $M && sha256sum f*) > /tmp/sums
 echo 0 > /sys/fs/btrfs/$U/devinfo/2/scrub_speed_max; done=; for i in $(seq 400); do sleep 0.2; btrfs replace status -1 $M | grep finished && done=1 && break; done; [ -n "$done" ] || { echo "BAD: the replace didn't finish"; bad=1; }
-scrub=$(btrfs scrub start -B $M 2>&1); echo "$scrub"
+btrfs scrub start -B $M || { echo "BAD: scrub: $?"; bad=1; }
 # lose the disk that has the data in the full stripes in which the replaced one has the part that is never written
 [ $before = 1 ] && gone=/dev/vda || gone=/dev/vdc; umount $M; wipefs -qa $gone; btrfs device scan --forget; btrfs device scan > /dev/null; mount -o ro,degraded /dev/vdd $M || exit 1
 c=$(cd $M && sha256sum -c /tmp/sums 2>/dev/null | grep -vc ': OK'); echo "$c of $(wc -l < /tmp/sums) files unreadable after losing $gone"; ((c)) && bad=1

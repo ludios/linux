@@ -20,4 +20,4 @@ echo 3 > /proc/sys/vm/drop_caches; for d in a b c; do dmsetup message dust$d 0 e
 wait $rd && { echo "BAD: the read succeeded"; bad=1; }; cat /tmp/err; for d in a b c; do dmsetup message dust$d 0 disable; done
 # if the failed reads had given back a reference too many, or too few, then a replace would wait for ever or WARN
 timeout 100 btrfs replace start -B -f 1 /dev/vdd $M || { echo "BAD: replace: $?"; bad=1; }
-echo 3 > /proc/sys/vm/drop_caches; dd if=$M/f bs=4096 skip=1 iflag=direct status=none | wc -c; umount $M || bad=1; exit $bad
+echo 3 > /proc/sys/vm/drop_caches; n=$(dd if=$M/f bs=4096 skip=1 iflag=direct status=none | wc -c); [ $n = 419426304 ] || { echo "BAD: only $n bytes of the rest can be read"; bad=1; }; umount $M || bad=1; exit $bad

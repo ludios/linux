@@ -135,7 +135,7 @@ There is one space_info per type: DATA, METADATA, SYSTEM, or DATA|METADATA when 
 
 **Removal** (`btrfs_delete_unused_bgs()`, under `reclaim_bgs_lock`):
 
-1. Check under `groups_sem` for write, `space_info->lock` and `bg->lock` that nothing is used, reserved or pinned (7.3: nor remapped into it), that `bytes_may_use` doesn't need the space, and that it isn't the last group of its profile. The allocator derives the profile from existing groups, so removing the last one would change the profile of the filesystem.
+1. Check under `groups_sem` for write, `space_info->lock` and `bg->lock` that nothing is used, reserved or pinned (7.3: nor remapped into it), that `bytes_may_use` doesn't need the space, and that it isn't the last group of its profile. The allocator derives the profile from existing groups, so removing the last one would change the profile of the filesystem. A group that is skipped here leaves the list, and returns only when it is emptied again, so one that was just pinned stays allocated (an open bug).
 2. Make it read-only, start a transaction, and remove its range from the pinned extents of the running and the previous transaction under `unused_bg_unpin_mutex`; pinned becomes readonly.
 3. With sync discard or on zoned, raise `frozen`. Call `btrfs_remove_chunk()`. A frozen group goes to `trans->transaction->deleted_bgs`; `btrfs_finish_extent_commit()` discards, unfreezes and puts it, and `btrfs_put_transaction()` does the last two after an abort.
 
