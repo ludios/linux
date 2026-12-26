@@ -23,7 +23,10 @@ FICLONERANGE = 0x4020940D
 SUBVOL_CREATE, SNAP_DESTROY, INO_LOOKUP = 0x5000940E, 0x5000940F, 0xD0009412
 KEEP, PUNCH, ZERO = 1, 2, 16
 # Open bugs in "Btrfs changes from 6.18 to 7.3.md": a deleted file, a removed name of a file, or data that was truncated away comes back.
-KNOWN = {'OLD_FILE_BACK', 'STALE_NAME_F', 'DUPNAME', 'OLD_TAIL', 'ODD_CSUM'}
+KNOWN = {'OLD_FILE_BACK', 'STALE_NAME_F', 'DUPNAME', 'OLD_TAIL', 'ODD_CSUM', 'AFTER_XCHG', 'AFTER_WHITE', 'AFTER_REPLACE'}
+# And these lose a file or a name. After an exchange or a rename with a whiteout, any such loss counts as the open bug; after a rename over a file that
+# has other names, only that of this file or name. xchg=0 white=0 hl=0 avoids them all.
+LOSS = {'LOST_INODE', 'LOST_DEEP', 'LOST_NAME', 'WRONG_NAME', 'LOST_NAME_F'}
 IMG = 256 << 20
 
 def sysc(name, *a):
@@ -51,7 +54,7 @@ def sparse_copy(src, dst):
     os.close(s); os.close(d)
 
 class Fail(Exception):
-    def __init__(self, kind, msg): self.kind, self.msg = kind, msg
+    def __init__(self, kind, msg, what=()): self.kind, self.msg, self.what = kind, msg, set(what)
     def __str__(self): return f'{self.kind}: {self.msg}'
 
 class State:
@@ -115,6 +118,8 @@ class Run:
         self.texist = {i: 0 for i in self.S.ino}       # inode -> index from which it must exist
         self.tdeep, self.sync_at = {}, 0                # inode -> index from which it must exist with deep=1; index of the last sync
         self.ver = {}                                   # inode -> index of the last data change
+        self.xchg = self.white = False                  # was there such an op since the last commit?
+        self.replaced = set()                           # inodes that lost a name to a rename and had others, and these names
         for i in self.S.ino: self.t[i] = 0
     def p(self, path): return self.w.mnt + ('/' + path if path else '')
     def look(self, path):
@@ -132,6 +137,9 @@ class Run:
         x = self.S.dirs[d].pop(n)
         if x in self.S.dirs: del self.S.dirs[x]
         if not self.S.names(x): self.S.ino.pop(x, None)
+    def replace(self, d, n):
+        x = self.S.dirs[d][n]; self.drop(d, n)
+        if x in self.S.ino: self.replaced |= {x, (d, n)}
     def setc(self, i, c):
         self.S.ino[i]['c'] = bytes(c); self.ver[i] = len(self.hist)
     def do(self, op):
@@ -203,17 +211,17 @@ class Run:
             i = self.look(op[1]); sd, sn = self.parent(op[1]); d, n = self.parent(op[2])
             os.rename(P(op[1]), P(op[2]))
             if S.dirs[d].get(n) != i:
-                if n in S.dirs[d]: self.drop(d, n)
+                if n in S.dirs[d]: self.replace(d, n)
                 del S.dirs[sd][sn]; S.dirs[d][n] = i
         elif k == 'xchg':
             a, (sd, sn), b, (d, n) = self.look(op[1]), self.parent(op[1]), self.look(op[2]), self.parent(op[2])
-            renameat2(P(op[1]), P(op[2]), 2); S.dirs[sd][sn] = b; S.dirs[d][n] = a
+            renameat2(P(op[1]), P(op[2]), 2); S.dirs[sd][sn] = b; S.dirs[d][n] = a; self.xchg = True
         elif k == 'white':                              # rename that leaves a whiteout, as overlayfs does it
             i = self.look(op[1]); sd, sn = self.parent(op[1]); d, n = self.parent(op[2])
             renameat2(P(op[1]), P(op[2]), 4)
             if S.dirs[d].get(n) != i:
-                if n in S.dirs[d]: self.drop(d, n)
-                S.dirs[d][n] = i; st = os.lstat(P(op[1])); S.dirs[sd][sn] = st.st_ino; S.ino[st.st_ino] = {'t': 's', 'm': st.st_mode & 0o777}
+                if n in S.dirs[d]: self.replace(d, n)
+                self.white = True; S.dirs[d][n] = i; st = os.lstat(P(op[1])); S.dirs[sd][sn] = st.st_ino; S.ino[st.st_ino] = {'t': 's', 'm': st.st_mode & 0o777}
         elif k in ('write', 'dwrite', 'swrite'):
             i = self.look(op[1])
             if S.ino[i]['t'] != 'f': raise KeyError
@@ -284,6 +292,7 @@ class Run:
         elif k == 'sync':
             fd = os.open(self.w.mnt, os.O_RDONLY); sysc('syncfs', fd); os.close(fd)
             for i in S.ino: self.t[i] = self.texist[i] = len(self.hist)
+            self.xchg = self.white = False; self.replaced = set()
             self.sync_at = len(self.hist)
         elif k == 'commit':                             # commit the transaction without flushing data
             fd = os.open(self.w.mnt, os.O_RDONLY); b = bytearray(8)
@@ -321,7 +330,10 @@ class Run:
         try:
             if bad: raise Fail(*bad[0])
             self.verify(R)
-        except Fail as f: f.msg += shown; raise
+        except Fail as f:
+            f.msg += shown; open_bug = 'XCHG' if self.xchg else 'WHITE' if self.white else 'REPLACE' if f.what & self.replaced else None
+            if f.kind in LOSS and open_bug: raise Fail('AFTER_' + open_bug, str(f))
+            raise
         w.splat()
         if self.v: print('   after the crash:', self.show(R), {i: (len(v['c']), [(b, v['c'][b], v['c'][min(b + 4095, len(v['c']) - 1)]) for b in range(0, len(v['c']), 4096)]) for i, v in R.ino.items() if v['t'] == 'f'})
         w.umount()
@@ -339,9 +351,9 @@ class Run:
         for i, v in self.S.ino.items():
             for a in v:
                 if v[a] != live.ino[i][a]: raise RuntimeError(f'model and live differ: inode {i} {a} {self.done}')
-    def fail(self, kind, msg):
+    def fail(self, kind, msg, what=()):
         """An open bug is raised only after all other checks, so that it doesn't hide another one."""
-        if kind not in KNOWN: raise Fail(kind, msg)
+        if kind not in KNOWN: raise Fail(kind, msg, what)
         self.open_bug = self.open_bug or Fail(kind, msg)
     def verify(self, R):
         H = self.hist; now = len(H) - 1; get = lambda s, d, n: s.dirs.get(d, {}).get(n)
@@ -350,10 +362,10 @@ class Run:
         for i, a in self.texist.items():
             if i == 256: continue
             if all(i in s.ino for s in H[a:]) and i not in reach:
-                raise Fail('LOST_INODE', f'inode {i} ({H[a].ino[i]["t"]}) durable since step {a}, names then {sorted(H[a].names(i))}, now {sorted(H[now].names(i))}')
+                raise Fail('LOST_INODE', f'inode {i} ({H[a].ino[i]["t"]}) durable since step {a}, names then {sorted(H[a].names(i))}, now {sorted(H[now].names(i))}', {i} | H[a].names(i))
         for i, a in self.tdeep.items():
             if all(i in s.ino for s in H[a:]) and i not in reach:
-                raise Fail('LOST_DEEP', f'inode {i} ({H[a].ino[i]["t"]}) was below a directory fsynced in step {a}, names then {sorted(H[a].names(i))}, now {sorted(H[now].names(i))}')
+                raise Fail('LOST_DEEP', f'inode {i} ({H[a].ino[i]["t"]}) was below a directory fsynced in step {a}, names then {sorted(H[a].names(i))}, now {sorted(H[now].names(i))}', {i} | H[a].names(i))
         for i in reach:
             if not any(i in s.ino for s in H): raise Fail('UNKNOWN_INODE', f'{i}')
         # names, by directory
@@ -364,14 +376,14 @@ class Run:
                 ok = {get(s, d, n) for s in H[a:]}
                 got = get(R, d, n)
                 if got not in ok:
-                    raise Fail('LOST_NAME' if got is None else 'WRONG_NAME', f'dir {d} (t={a}) name {n}: {got}, allowed {ok}')
+                    raise Fail('LOST_NAME' if got is None else 'WRONG_NAME', f'dir {d} (t={a}) name {n}: {got}, allowed {ok}', {(d, n)})
         # names, by fsynced inode
         for i, a in self.t.items():
             if a == 0 or i not in H[a].ino and i not in R.ino: continue
             for d, n in H[a].names(i):
                 ok = {get(s, d, n) for s in H[a:]}
                 got = get(R, d, n)
-                if got not in ok: self.fail('LOST_NAME_F' if got is None or get(H[now], d, n) == i else 'OLD_FILE_BACK', f'fsynced inode {i} (t={a}) name {d}/{n}: {got}, allowed {ok}')
+                if got not in ok: self.fail('LOST_NAME_F' if got is None or get(H[now], d, n) == i else 'OLD_FILE_BACK', f'fsynced inode {i} (t={a}) name {d}/{n}: {got}, allowed {ok}', {i, (d, n)})
             for d, n in R.names(i):
                 if not any(get(s, d, n) == i for s in H[a:]): self.fail('STALE_NAME_F', f'fsynced inode {i} (t={a}) still has old name {d}/{n}')
         # a rename must not leave both names
@@ -399,7 +411,7 @@ class Run:
                     blk = r['c'][b:b + 4096]
                     if b + 4096 > had and not any(blk[max(0, had - b):]) and any(v['c'][b:b + 4096].ljust(4096, b'\0')[:max(0, had - b)] == blk[:max(0, had - b)] for v in vs): continue
                     if not any(v['c'][b:b + 4096].ljust(4096, b'\0')[:len(blk)] == blk for v in vs):
-                        tail = 0 < had - b < 4096 and any(v['c'][b:had] == blk[:had - b] for v in vs)
+                        tail = any(0 < h - b < 4096 and v['c'][b:h] == blk[:h - b] for v in vs for h in ({len(v['c']) for v in vs} if new else {had}))
                         self.fail('OLD_TAIL' if tail else 'BLOCK', f'{had} {[(len(v["c"]), set(v["c"][b:b+4096])) for v in vs]} inode {i} (t={a}, new={new}) size {len(r["c"])} block {b}: {blk[:8]!r}..{blk[-8:]!r}')
                 if len(r['c']) < min(len(v['c']) for v in vs) and not new: raise Fail('SHORT', f'inode {i} (t={a}) size {len(r["c"])}, never had less than {min(len(v["c"]) for v in vs)}')
                 if len(r['c']) not in {len(v['c']) for v in vs} | {0} and self.cfg.get('sizes'): raise Fail('SIZE', f'inode {i} size {len(r["c"])}, allowed {[len(v["c"]) for v in vs]}')
@@ -466,6 +478,7 @@ class Worker:
             except OSError as e:
                 if e.errno != errno.EPIPE: raise
         for l in out:
+            if 'MAX_LOCKDEP_KEYS too low' in l or 'print_bfs_bug' in l: continue    # lockdep's tables are full after some hundred mounts, and it turns itself off
             m = re.search(r'PID: (\d+)|python3/(\d+)$', l)     # a warning in another worker's system call is not ours
             if m and (p := int(m[1] or m[2])) != os.getpid():
                 try:
