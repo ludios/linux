@@ -2903,6 +2903,7 @@ struct btrfs_block_group *btrfs_make_block_group(struct btrfs_trans_handle *tran
 	 * before the new flag is set.
 	 */
 	set_bit(BLOCK_GROUP_FLAG_NEW, &cache->runtime_flags);
+	set_bit(BLOCK_GROUP_FLAG_REPLACE_UNCOPIED, &cache->runtime_flags);
 
 	cache->length = size;
 	btrfs_set_free_space_tree_thresholds(cache);

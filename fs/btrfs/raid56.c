@@ -1430,11 +1430,12 @@ static void generate_pq_vertical(struct btrfs_raid_bio *rbio, int sectornr)
 }
 
 /*
- * Has the running replace copied the block group, so that the target has all
- * sectors of the data stripe?  Nothing writes to a block group while it is being
- * copied, so this can't change until our write is done.
+ * May the target of the running replace lack sectors of the data stripe that the
+ * source has, because the block group was allocated behind the cursor?  Nothing
+ * writes to a block group while it is being copied, so this can't change until
+ * our write is done.
  */
-static bool replace_has_copied(const struct btrfs_raid_bio *rbio)
+static bool replace_target_incomplete(const struct btrfs_raid_bio *rbio)
 {
 	struct btrfs_block_group *bg;
 	bool ret;
@@ -1443,7 +1444,7 @@ static bool replace_has_copied(const struct btrfs_raid_bio *rbio)
 				      rbio->bioc->full_stripe_logical);
 	if (!bg)
 		return false;
-	ret = test_bit(BLOCK_GROUP_FLAG_REPLACE_COPIED, &bg->runtime_flags);
+	ret = test_bit(BLOCK_GROUP_FLAG_REPLACE_UNCOPIED, &bg->runtime_flags);
 	btrfs_put_block_group(bg);
 	return ret;
 }
@@ -1453,7 +1454,7 @@ static int rmw_assemble_write_bios(struct btrfs_raid_bio *rbio,
 {
 	/* The total sector number inside the full stripe. */
 	int total_sector_nr;
-	bool copied;
+	bool incomplete;
 	int sectornr;
 	int stripe;
 	int ret;
@@ -1507,7 +1508,7 @@ static int rmw_assemble_write_bios(struct btrfs_raid_bio *rbio,
 	 * Thus the source stripe number (in replace_stripe_src) should be valid.
 	 */
 	ASSERT(rbio->bioc->replace_stripe_src >= 0);
-	copied = replace_has_copied(rbio);
+	incomplete = replace_target_incomplete(rbio);
 
 	for (total_sector_nr = 0; total_sector_nr < rbio->nr_sectors;
 	     total_sector_nr++) {
@@ -1539,12 +1540,13 @@ static int rmw_assemble_write_bios(struct btrfs_raid_bio *rbio,
 			 * past its place, nothing else gives the target those
 			 * that aren't written now, so write them, too.
 			 *
-			 * Not in one that the replace has copied: without a
+			 * Not in any other: if the replace has copied it, the
+			 * target may have the only good copy.  Without a
 			 * checksum, nothing tells if the source has missed an
-			 * earlier write to them, and then the target has the
-			 * only good copy.
+			 * earlier write, or has the wrong data that a replace
+			 * with "-r" avoids.
 			 */
-			sector = sector_in_rbio(rbio, stripe, sectornr, copied);
+			sector = sector_in_rbio(rbio, stripe, sectornr, !incomplete);
 			if (!sector)
 				continue;
 		} else {
