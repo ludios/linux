@@ -1,4 +1,4 @@
-# btrfs: raid56: write the whole data stripe to the target of a replace
+# A scrub after "replace start -r" makes RAID5 redundant again (passes without a fix; without the scrub, files that were written during the replace are lost with a second disk)
 M=/mnt/test; bad=0
 # "physical address on the second disk, logical address, length, the devid that precedes the second disk's in the chunk" of each data chunk
 cat > /tmp/chunks.py <<'P'
@@ -30,6 +30,7 @@ btrfs replace status -1 $M | grep "% done" || { echo "BAD: the replace was too f
 n=$(inchunk $start $len f | wc -l); echo "$n of the new files are in the chunk"; [ $n -gt 99 ] || bad=1
 (cd $M && sha256sum f*) > /tmp/sums
 echo 0 > /sys/fs/btrfs/$U/devinfo/2/scrub_speed_max; done=; for i in $(seq 400); do sleep 0.2; btrfs replace status -1 $M | grep finished && done=1 && break; done; [ -n "$done" ] || { echo "BAD: the replace didn't finish"; bad=1; }
+scrub=$(btrfs scrub start -B $M 2>&1); echo "$scrub"
 # lose the disk that has the data in the full stripes in which the replaced one has the part that is never written
 [ $before = 1 ] && gone=/dev/vda || gone=/dev/vdc; umount $M; wipefs -qa $gone; btrfs device scan --forget; btrfs device scan > /dev/null; mount -o ro,degraded /dev/vdd $M || exit 1
 c=$(cd $M && sha256sum -c /tmp/sums 2>/dev/null | grep -vc ': OK'); echo "$c of $(wc -l < /tmp/sums) files unreadable after losing $gone"; ((c)) && bad=1
