@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# run-tests BUILD_DIR LOG_DIR [TEST...]
+# Runs guest/TEST.sh (default: all of them) on BUILD_DIR's kernel, each in a VM of its own, JOBS (4) at a time. Exits with 1 if any fails.
+# A test also fails if the kernel complained (KASAN, lockdep, WARN and so on), unless the script has a line "# May warn: REASON".
+# "skip" (the script's exit status is 77): the test needs another kernel, or ran into a known bug first.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")"); build=$1 out=$2; shift 2
+(( $# )) || { cd "$here/guest"; set -- *.sh; cd - > /dev/null; set -- "${@%.sh}"; }
+one() {
+    local log=$out/$1 rc=0 bad
+    "$here/run-vm" "$build" "$here/guest/$1.sh" "$log" > /dev/null 2>&1 || rc=$?
+    bad=$(grep -hoE -m1 '(WARNING|BUG|INFO): .*|kmemleak: [0-9]+ new .*' "$log/console.log" | head -n1) || true
+    if [ $rc = 77 ]; then echo "skip  $1: $(tail -n1 "$log/guest.log")"
+    elif [ $rc != 0 ]; then echo "FAIL  $1 (exit $rc, $log)${bad:+: $bad}"; exit 1
+    elif [ -n "$bad" ] && ! grep -q '^# May warn: ' "$here/guest/$1.sh"; then echo "FAIL  $1 ($log): $bad"; exit 1
+    else echo "pass  $1"; fi
+}
+export -f one; export here build out
+printf '%s\0' "$@" | xargs -0 -n 1 -P "${JOBS:-4}" bash -c 'one "$1"' _ || exit 1
