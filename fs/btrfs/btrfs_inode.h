@@ -311,6 +311,13 @@ struct btrfs_inode {
 	 */
 	u64 last_unlink_trans;
 
+	/*
+	 * The ID of the last transaction in which a rename gave a name of this
+	 * inode to another one, which wasn't logged, and this inode had other
+	 * names. Not used for directories. Protected by 'log_mutex'.
+	 */
+	u64 last_replaced_trans;
+
 	union {
 		/*
 		 * The id/generation of the last transaction where this inode

@@ -7111,6 +7111,20 @@ static int btrfs_log_inode(struct btrfs_trans_handle *trans,
 	}
 
 	/*
+	 * If a rename gave a name of this file to another one, which wasn't logged,
+	 * then log replay would remove that name, as the log has only the other
+	 * names of this file. This can't happen to a file that was created in this
+	 * transaction, as none of its names is committed. See
+	 * btrfs_record_replaced_inode().
+	 */
+	if (!S_ISDIR(inode->vfs_inode.i_mode) &&
+	    inode->generation < trans->transid &&
+	    inode->last_replaced_trans >= trans->transid) {
+		ret = BTRFS_LOG_FORCE_COMMIT;
+		goto out_unlock;
+	}
+
+	/*
 	 * If we are logging a directory while we are logging dentries of the
 	 * delayed items of some other inode, then we need to flush the delayed
 	 * items of this directory and not log the delayed items directly. This
@@ -8140,7 +8154,9 @@ error:
  *
  * - A name from an older transaction stays, but only if the log has no other name
  *   of @victim: otherwise log replay removes the names that the log doesn't have.
- *   And for a directory, last_unlink_trans doesn't tell if it was renamed.
+ *   If @victim has other names, then it can still get into the log later in this
+ *   transaction. last_replaced_trans tells btrfs_log_inode() to commit then. And
+ *   for a directory, last_unlink_trans doesn't tell if it was renamed.
  *
  * - If another task logs @new_dir after the name was removed and before the new
  *   one is added, then the log says that the name is gone. The flag makes that
@@ -8171,6 +8187,12 @@ void btrfs_record_replaced_inode(struct btrfs_trans_handle *trans,
 	    victim->vfs_inode.i_nlink == 1 &&
 	    !S_ISDIR(victim->vfs_inode.i_mode))
 		return;
+
+	if (victim->vfs_inode.i_nlink > 1) {
+		mutex_lock(&victim->log_mutex);
+		victim->last_replaced_trans = trans->transid;
+		mutex_unlock(&victim->log_mutex);
+	}
 
 	if (new_dir_logged || inode_logged_or_logging(trans, victim) != 0)
 		btrfs_set_log_full_commit(trans);
