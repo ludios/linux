@@ -4411,10 +4411,8 @@ skip_backref:
 	 * Besides that, doing it here would only cause extra unnecessary btree
 	 * operations on the log tree, increasing latency for applications.
 	 */
-	if (!rename_ctx) {
-		btrfs_del_inode_ref_in_log(trans, root, name, inode, dir_ino);
+	if (!rename_ctx)
 		btrfs_del_dir_entries_in_log(trans, root, name, dir, index);
-	}
 
 	/*
 	 * If we have a pending delayed iput we could end up with the final iput
@@ -4446,6 +4444,13 @@ int btrfs_unlink_inode(struct btrfs_trans_handle *trans,
 	if (!ret) {
 		drop_nlink(&inode->vfs_inode);
 		ret = btrfs_update_inode(trans, inode);
+		/*
+		 * Not before the link count was dropped: the deletion of the last
+		 * ref can be a delayed item, which btrfs_log_inode() only runs if
+		 * the inode has no links. Otherwise it can log the ref again.
+		 */
+		btrfs_del_inode_ref_in_log(trans, dir->root, name, inode,
+					   btrfs_ino(dir));
 	}
 	return ret;
 }
