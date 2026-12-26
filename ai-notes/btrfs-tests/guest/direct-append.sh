@@ -1,5 +1,5 @@
 # "iomap: return the short count when a partial direct write fails". However an append with O_DIRECT ends, the file must have grown by the
-# count that it returned. The buffer's second half isn't resident, or the disk gets full.
+# count that it returned (or not at all after an error). The buffer's second half isn't resident, or the disk gets full.
 cat > /tmp/uring.c <<'C'
 #include <fcntl.h>
 #include <linux/io_uring.h>
@@ -42,4 +42,4 @@ for sz in (n, 65536, 4096):
     except OSError: pass
 os.close(fd); os.sync(); judge('disk full', f, write(f, 0)); sys.exit(bad)
 P
-for o in defaults nodatasum; do echo "== $o"; mkfs.btrfs -q -f -b 400M /dev/vda && mount -o $o /dev/vda /mnt/test; python3 -I /tmp/t.py || bad=1; umount /mnt/test; done; exit ${bad:-0}
+for o in defaults nodatasum; do echo "== $o"; mkfs.btrfs -q -f -b 400M /dev/vda && mount -o $o /dev/vda /mnt/test || exit 2; python3 -I /tmp/t.py || bad=1; umount /mnt/test; done; exit ${bad:-0}

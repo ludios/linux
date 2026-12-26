@@ -5,7 +5,7 @@ crash() { dd if=/dev/vda of=/dev/vdb bs=1M count=512 iflag=direct oflag=direct s
 fsck() { umount $S; btrfs check /dev/vdb > /tmp/check 2>&1 || { echo "  BTRFS CHECK FAILED"; grep -E "errors|start:" /tmp/check | head -3; bad=1; }; }
 expect() { for i; do [ -e $S/$i ] || { echo "  LOST: $i"; bad=1; }; done; fsck; }
 commits() { cat /sys/fs/btrfs/*-*/commit_stats | sed -n 's/^commits //p'; }
-xchg() { mv --exchange -T $M/$1 $M/$2; }
+xchg() { mv --exchange -T $M/$1 $M/$2 || exit 2; }
 fresh "a committed directory and a new file"; mkdir $M/a; sync; touch $M/b; xchg a b; f b; crash; expect a b
 fresh "two committed directories, one was renamed before"; mkdir $M/a $M/b; sync; mv $M/a $M/c; xchg c b; f c; crash; expect b c
 fresh "a committed file and a new one, in two directories"; mkdir $M/d $M/e; echo 1 > $M/d/a; sync; echo 2 > $M/e/b; xchg d/a e/b; f d/a; crash; expect d/a e/b

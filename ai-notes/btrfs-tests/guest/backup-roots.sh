@@ -18,8 +18,9 @@ for i in range(20):
     open(f'{M}/f{i}', 'w').write('x'); sh(f'sync -f {M}'); gen, root, slots = sup(); newer += any(g > gen for _, g in slots)
 table(f'0 {n} error\n'); stop = True; t.join(); gen, root, slots = sup(); sh('umount ' + M); table(f'0 {n} linear /dev/vda 0\n')
 print(f'{newer} of 20 commits have a backup root newer than the super block')
-for l in sh(f'btrfs-map-logical -l {root} {D}').stdout.splitlines():
-    if 'physical' in l: sh(f"dd if=/dev/zero of={D} bs=4096 seek={int(l.split('physical')[1].split()[0]) // 4096} count=4 conv=notrunc,fsync")
+copies = [l for l in sh(f'btrfs-map-logical -l {root} {D}').stdout.splitlines() if 'physical' in l]
+if not copies: sys.exit('no tree root')
+for l in copies: sh(f"dd if=/dev/zero of={D} bs=4096 seek={int(l.split('physical')[1].split()[0]) // 4096} count=4 conv=notrunc,fsync")
 r = sh(f'mount -o ro,rescue=usebackuproot {D} {M}'); print('rescue=usebackuproot: exit', r.returncode, r.stderr.strip()); sys.exit(newer > 0 or r.returncode != 0)
 P
 python3 -I /tmp/t.py

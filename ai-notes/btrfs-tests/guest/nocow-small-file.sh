@@ -1,6 +1,6 @@
 # "btrfs: don't inline a block that can be overwritten in place" (7.3). On a full disk, a small NODATACOW file can still be
 # overwritten, and extended into its preallocated blocks.
-M=/mnt/test bad=0; mkfs.btrfs -q -f -b 400M /dev/vda; mount /dev/vda $M
+M=/mnt/test bad=0; mkfs.btrfs -q -f -b 400M /dev/vda; mount /dev/vda $M || exit 2
 for f in plain prealloc; do touch $M/$f; chattr +C $M/$f; [ $f = plain ] || fallocate -n -l 8K $M/$f; head -c 100 /dev/zero >> $M/$f; done; sync
 for b in 1M 64K 4K; do dd if=/dev/zero of=$M/fill bs=$b oflag=append conv=notrunc 2> /dev/null; done; sync
 w() { python3 -I -c "

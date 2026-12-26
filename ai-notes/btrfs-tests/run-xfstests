@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # run-xfstests BUILD_DIR LOG_DIR SHARDS TEST...
 # Deals the tests out to SHARDS VMs that run side by side. Results in LOG_DIR/shardN. Env: MKFS_OPTIONS, MOUNT_OPTIONS, and run-vm's (raise TIMEOUT).
+# Exits with 1 if a test failed or a VM didn't get to the end. What the kernels complained about is only printed: some tests provoke it.
 set -euo pipefail
-here=$(dirname "$(realpath "$0")"); build=$1 out=$2 shards=$3; shift 3; mkdir -p "$out"
+here=$(dirname "$(realpath "$0")"); build=$1 out=$2 shards=$3; shift 3; mkdir -p "$out"; rc=0
+for old in "$out"/shard*; do [ ! -e "$old" ] || { echo "$out has results already" >&2; exit 2; }; done
 for ((s = 0; s < shards; s++)); do
     mine=(); i=0; for t in "$@"; do (( i++ % shards == s )) && mine+=("$t"); done
     (( ${#mine[@]} )) || continue
@@ -14,6 +16,11 @@ mkfs.btrfs -q -f \$MKFS_OPTIONS \$TEST_DEV; xfstests-check ${mine[*]}
 GUEST
     "$here/run-vm" "$build" "$out/shard$s.sh" "$out/shard$s" &
 done
-wait || true
-echo "== failures"; cat "$out"/shard*/guest.log | grep -E '^(Failures|Failed)' || echo none
-echo "== kernel complaints"; grep -hE 'WARNING:|BUG:|KASAN|possible (circular|recursive)|suspicious RCU|INFO: task' "$out"/shard*/console.log | sort | uniq -c | head -40
+wait
+echo "== failures"
+for script in "$out"/shard*.sh; do
+    log=${script%.sh}; grep -E '^(Failures|Failed)' "$log/guest.log" || true
+    if [ ! -e "$log/exit-code" ]; then echo "$log: crash or timeout, see console.log and guest.log"; rc=1; elif [ "$(cat "$log/exit-code")" != 0 ]; then rc=1; fi
+done; (( rc )) || echo none
+echo "== kernel complaints"; grep -hE 'WARNING:|BUG:|KASAN|possible (circular|recursive)|suspicious RCU|INFO: task' "$out"/shard*/console.log | sort | uniq -c | head -40 || true
+exit $rc

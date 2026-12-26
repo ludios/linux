@@ -11,6 +11,6 @@ try() { # BLOCK TEXT
     for i in 0 2; do plain ${D[i]: -1} ${D[i]} | swap ${D[i]: -1}; done
 }
 try 0 "without a replace" 2>&1
-speed $devid 30M; btrfs replace start -K -f $devid /dev/vdd $M; for i in $(seq 100); do sleep 0.1; btrfs replace status -1 $M | grep "% done" && break; done
+speed $devid 30M; btrfs replace start -K -f $devid /dev/vdd $M; for i in $(seq 100); do sleep 0.1; btrfs replace status -1 $M | grep -v "^0.0%" | grep "% done" && break; done # not at 0.0%: a commit before the copy of a chunk would fail, too
 try 1 "with a replace" 2>&1; running
 speed $devid 0; finished; umount $M; exit $bad

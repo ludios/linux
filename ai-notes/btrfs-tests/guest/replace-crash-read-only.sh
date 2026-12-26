@@ -1,4 +1,4 @@
-# "btrfs: don't suspend a device replace that isn't running". After a crash during a replace, a read-only mount must not leave the disks
+# "btrfs: don't suspend a device replace that isn't running" (7.3). After a crash during a replace, a read-only mount must not leave the disks
 # marked as frozen: they couldn't be mounted any more.
 M=/mnt/test; for d in b c d; do echo "0 $(($(blockdev --getsz /dev/vd$d) - 2048)) linear /dev/vd$d 2048" | dmsetup create $d; done; x=/dev/mapper
 all() { for d in b c d; do dmsetup table $d | sed "$1" | dmsetup load $d; dmsetup suspend --nolockfs $d; dmsetup resume $d; done; }; scan() { btrfs device scan --forget; for d in b c d; do btrfs device scan $x/$d > /dev/null; done; }

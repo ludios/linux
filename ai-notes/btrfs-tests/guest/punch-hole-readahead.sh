@@ -1,5 +1,5 @@
-# Readahead of a compressed extent goes beyond the range that it has locked, up to the end of the extent (btrfs_readahead_expand()). The second
-# half of an extent, while two processes read the first half, must read as zeroes after each hole punch or zero range.
+# "btrfs: lock the range that readahead adds for a compressed extent". Readahead of a compressed extent goes beyond the range that it has locked, up to the end of the extent (btrfs_readahead_expand()). The second
+# half of an extent, while two processes read the first half, must read as zeroes after each hole punch or zero range. Without the fix, one round in 500 to 5000 fails, so that a run can pass.
 cat > /tmp/t.c <<'C'
 #define _GNU_SOURCE
 #include <err.h>

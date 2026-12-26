@@ -18,7 +18,7 @@ read -r phys start len _ <<< "$(python3 /tmp/chunks.py | sort -n | head -1)"; in
 python3 /tmp/chunks.py | grep -q "^$phys " && { echo "BAD: the chunk is still there"; bad=1; }; echo "removed chunk: length $len physical $phys; $(python3 /tmp/chunks.py | wc -l) data chunks"
 U=$(ls /sys/fs/btrfs | grep -- -); echo 8M > /sys/fs/btrfs/$U/devinfo/2/scrub_speed_max; btrfs replace start -K -f 2 /dev/vdd $M
 # wait until the replace is behind this chunk: 1600 MiB are 100 %
-for i in $(seq 300); do sleep 0.1; btrfs replace status -1 $M | awk '{exit !($1 + 0 >= '$(((phys + len / 2) / 16777216))')}' && break; done; echo 1M > /sys/fs/btrfs/$U/devinfo/2/scrub_speed_max; btrfs replace status -1 $M
+for i in $(seq 300); do sleep 0.1; btrfs replace status -1 $M | awk '{exit !($1 + 0 >= '$(((phys + len / 2) / 16777216))')}' && break; done; echo 256K > /sys/fs/btrfs/$U/devinfo/2/scrub_speed_max; btrfs replace status -1 $M
 # write until a new chunk is there; the replace may have put a system chunk at the start of the gap
 last=$((phys + len / 2))
 for i in $(seq 99); do head -c 16M /dev/zero > $M/y$i; sync; read -r start len before <<< "$(python3 /tmp/chunks.py | awk -v p=$phys -v e=$last '$1>=p && $1<e{print $2,$3,$4}')"; [ -n "$start" ] && break; done; echo "new chunk: logical $start"; [ -n "$start" ] || { echo "BAD: no new chunk"; python3 /tmp/chunks.py; btrfs filesystem usage -b $M | grep -E "Unallocated|Data,"; exit 1; }
@@ -30,7 +30,7 @@ done; sync
 btrfs replace status -1 $M | grep "% done" || { echo "BAD: the replace was too fast"; bad=1; }
 n=$(inchunk $start $len f | wc -l); echo "$n of the new files are in the chunk"; [ $n -gt 99 ] || bad=1
 (cd $M && sha256sum f*) > /tmp/sums
-echo 0 > /sys/fs/btrfs/$U/devinfo/2/scrub_speed_max; for i in $(seq 200); do sleep 0.2; btrfs replace status -1 $M | grep finished && break; done
+echo 0 > /sys/fs/btrfs/$U/devinfo/2/scrub_speed_max; done=; for i in $(seq 400); do sleep 0.2; btrfs replace status -1 $M | grep finished && done=1 && break; done; [ -n "$done" ] || { echo "BAD: the replace didn't finish"; bad=1; }
 # lose the disk that has the data in the full stripes in which the replaced one has the part that is never written
 [ $before = 1 ] && gone=/dev/vda || gone=/dev/vdc; umount $M; wipefs -qa $gone; btrfs device scan --forget; btrfs device scan > /dev/null; mount -o ro,degraded /dev/vdd $M || exit 1
 c=$(cd $M && sha256sum -c /tmp/sums 2>/dev/null | grep -vc ': OK'); echo "$c of $(wc -l < /tmp/sums) files unreadable after losing $gone"; ((c)) && bad=1

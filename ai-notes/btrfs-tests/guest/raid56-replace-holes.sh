@@ -41,7 +41,7 @@ files() { # MODE PROFILE OTHER-DISK...: files of 4 to 60 KiB, a third deleted
     missing) dmsetup remove src; wipefs -qa /dev/vdb; opt=,degraded;;
     badholes) n=0; for x in $(python3 /tmp/phys.py /dev/vda 2 < /tmp/holes); do dmsetup message src 0 addbadblock $((x / 4096)); ((++n)); done; dmsetup message src 0 enable; echo "$n unreadable holes";;
     esac 2>/dev/null
-    btrfs device scan --forget; btrfs device scan > /dev/null; mount -o noatime,nodiscard$opt /dev/vda $M
+    btrfs device scan --forget; for d in /dev/vda /dev/mapper/src "$@"; do [ -e $d ] && btrfs device scan $d; done > /dev/null; mount -o noatime,nodiscard$opt /dev/vda $M
     [ $mode = -r ] && replace -r || replace
 }
 cached() { # full stripes that have no extent when the replace runs, but are in the raid56 cache, and get new files afterwards

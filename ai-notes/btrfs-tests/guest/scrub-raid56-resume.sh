@@ -1,4 +1,4 @@
-# btrfs: scrub: don't skip the last P/Q stripe when resuming a scrub
+# btrfs: scrub: don't skip the last P/Q stripe when resuming a scrub (7.3)
 M=/mnt/test
 mkfs.btrfs -q -f -b 1G -d raid5 -m raid1 /dev/vda /dev/vdb /dev/vdc 2>/dev/null; mount -o noatime,nodiscard /dev/vda $M
 cat > /tmp/t.py <<'P'

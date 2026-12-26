@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
 # build-kernel TREE OUT [debug|light]
 # Builds bzImage of TREE in OUT, with everything built in that the VM and xfstests need.
-# debug (the default): KASAN, lockdep, kmemleak, fault injection. light: only btrfs's assertions and the list and VM checks; about 5 times faster.
+# debug (the default): KASAN, lockdep, kmemleak. light: only btrfs's assertions and the list and VM checks; about 5 times faster.
+# Env: JOBS (16), OPTIONS (more arguments for scripts/config, such as "-e BTRFS_EXPERIMENTAL"). Each run writes OUT/.config anew.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")"); tree=$(realpath "$1"); objdir=$(realpath -m "$2"); kind=${3:-debug}
 debug=(-e KASAN -e KASAN_GENERIC -e KASAN_INLINE -e KASAN_VMALLOC -e PROVE_LOCKING -e DEBUG_ATOMIC_SLEEP -e DEBUG_KMEMLEAK
     -d DEBUG_KMEMLEAK_DEFAULT_OFF -e DEBUG_OBJECTS -e UBSAN -e BTRFS_FS_RUN_SANITY_TESTS -e DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -d DEBUG_INFO_NONE
     --set-val LOCKDEP_BITS 19 --set-val LOCKDEP_CHAINS_BITS 20 --set-val LOCKDEP_STACK_TRACE_BITS 21)
-[[ $kind == debug ]] || debug=(-e DEBUG_INFO_NONE)
+case $kind in debug) ;; light) debug=(-e DEBUG_INFO_NONE) ;; *) echo "debug or light, not $kind" >&2; exit 2 ;; esac
 common=(-e BTRFS_FS -e BTRFS_FS_POSIX_ACL -e BTRFS_DEBUG -e BTRFS_ASSERT -d BTRFS_EXPERIMENTAL -e BLK_DEV_ZONED -e FS_VERITY -e OVERLAY_FS -e EXT4_FS -e XFS_FS
     -e TMPFS_XATTR -e TMPFS_POSIX_ACL -e FUSE_FS -e CRYPTO_XXHASH -e CRYPTO_BLAKE2B -e CRYPTO_SHA256 -e CRYPTO_CRC32C -e CRYPTO_USER_API_HASH
     -e NET_9P -e NET_9P_VIRTIO -e 9P_FS -e 9P_FS_POSIX_ACL -e VIRTIO_BLK -e VIRTIO_PCI -e DEVTMPFS -e DEVTMPFS_MOUNT
     -e BLK_DEV_LOOP -e BLK_DEV_DM -e DM_FLAKEY -e DM_LOG_WRITES -e DM_THIN_PROVISIONING -e DM_SNAPSHOT -e DM_DELAY -e DM_DUST -e DM_ZERO
     -e BLK_DEV_NULL_BLK -e SCSI_DEBUG -e IO_URING -e IKCONFIG -e IKCONFIG_PROC -e QUOTA -e USER_NS -e TRANSPARENT_HUGEPAGE -e SWAP
-    -e FAULT_INJECTION -e FAULT_INJECTION_DEBUG_FS -e FAILSLAB -e FAIL_PAGE_ALLOC -e FAIL_MAKE_REQUEST -e FUNCTION_ERROR_INJECTION
+    -e FAULT_INJECTION -e FAULT_INJECTION_DEBUG_FS -e FAILSLAB -e FAIL_PAGE_ALLOC -e FAIL_MAKE_REQUEST -e FUNCTION_ERROR_INJECTION -e FAIL_FUNCTION
     -e BPF_SYSCALL -e BPF_KPROBE_OVERRIDE -e KPROBES -e FTRACE -e DYNAMIC_DEBUG -e DEBUG_FS -e DEBUG_VM -e DEBUG_LIST -e SLUB_DEBUG -e DETECT_HUNG_TASK
     -d DRM -d SOUND -d WLAN -d USB_SUPPORT -d NETFILTER -d RUST -d WERROR)
 export tree objdir; mkdir -p "$objdir"
 # shellcheck disable=SC2016
 nix-shell "$here" -A kernel --run 'set -e; m="make -C $tree O=$objdir ARCH=x86_64 -s"
-    if [ ! -e "$objdir/.config" ]; then $m x86_64_defconfig kvm_guest.config; "$tree/scripts/config" --file "$objdir/.config" '"${common[*]} ${debug[*]}"'; $m olddefconfig; fi
+    $m x86_64_defconfig kvm_guest.config; "$tree/scripts/config" --file "$objdir/.config" '"${common[*]} ${debug[*]} ${OPTIONS:-}"'; $m olddefconfig
     nice $m -j${JOBS:-16} bzImage'
 ls -la "$objdir/arch/x86/boot/bzImage"

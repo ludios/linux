@@ -11,7 +11,7 @@ def rw(d,o,b=None):
 a,ao,b,bo,p,po=sys.argv[1:]; x,y=rw(a,ao),rw(b,bo); rw(p,po,bytes(i^j for i,j in zip(x,y)))' ${D[0]} ${O[0]} ${D[1]} ${O[1]} ${D[2]} ${O[2]}
     for d in a b c; do blockdev --flushbufs /dev/vd$d; done
     x=${D[r]: -1}; devid=$(($(printf %d "'$x") - 96)); [ $r = 2 ] && what="the parity" || what="the bad sector"
-    devs /dev/vda /dev/vdb /dev/vdc; mount /dev/vda $M; btrfs replace start -B -K -f $devid /dev/vdd $M; expect "replace of the disk with $what: exit code" $? 0; expect "uncorrectable errors" $(uncorr) 1; umount $M
+    devs /dev/vda /dev/vdb /dev/vdc; mount /dev/vda $M; btrfs replace start -B -K -f $devid /dev/vdd $M; expect "replace of the disk with $what: exit code" $? 0; expect "uncorrectable errors" "$(uncorr)" 1; umount $M
     corrupt ${D[1]} ${O[1]}; mount /dev/vdd $M; expect "data stripe 1, after its sector went bad" "$(get $M/f $((o + 65536)))" $good
     [ "$(get $M/f $o)" = "$(printf "" | sha256sum | cut -c1-16)" ] || { echo "BAD: the bad sector can be read"; bad=1; }
     umount $M; wipefs -qa /dev/vd[a-d]; btrfs device scan --forget

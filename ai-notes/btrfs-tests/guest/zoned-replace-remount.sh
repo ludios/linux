@@ -1,4 +1,5 @@
 # "btrfs: zoned: don't resume a device replace". A replace that was interrupted by an unmount may not finish with most block groups uncopied.
+# MEM=6G
 # zone_max_active: 7.3 assumes a limit of 24 otherwise, and at the limit, a commit after a mount can abort with -EAGAIN (a known bug).
 mount -t configfs configfs /sys/kernel/config
 for n in a b; do
@@ -16,8 +17,8 @@ btrfs replace status -1 /mnt/test; btrfs filesystem show /mnt/test
 echo 3 > /proc/sys/vm/drop_caches; [ "$(cat /mnt/test/f* | md5sum)" = "$sum" ] || { echo "data lost"; exit 1; }
 for i in $(seq 13 16); do head -c 20M /dev/urandom > /mnt/test/f$i; sync -f /mnt/test || exit 1; done; sum=$(cat /mnt/test/f* | md5sum)
 btrfs replace cancel /mnt/test || exit 1
-blkzone reset /dev/b; echo 0 > /sys/kernel/config/nullb/b/mbps 2>/dev/null
+blkzone reset /dev/b
 btrfs replace start -B -f 1 /dev/b /mnt/test || exit 1
 echo 3 > /proc/sys/vm/drop_caches; [ "$(cat /mnt/test/f* | md5sum)" = "$sum" ] || { echo "data lost after the second replace"; exit 1; }
 btrfs filesystem show /mnt/test | grep -q /dev/b || exit 1
-btrfs scrub start -B /mnt/test | tail -n4
+btrfs scrub start -B /mnt/test

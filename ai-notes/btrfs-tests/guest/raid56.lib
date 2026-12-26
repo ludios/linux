@@ -26,10 +26,10 @@ for it in re.split(r"\n\s*item \d+ key ", sys.stdin.read()):
 # table NAME DEV START MODE: from byte START on, 4096 bytes of the dm device NAME fail when written (MODE error_writes)
 table() { local s=$(blockdev --getsz $2) x=$(($3 / 512)); echo "0 $x linear $2 0"; echo "$x 8 flakey $2 $x 0 3600 1 $4"; echo "$((x + 8)) $((s - x - 8)) linear $2 $((x + 8))"; }
 plain() { echo "0 $(blockdev --getsz $2) linear $2 0"; }
-swap() { dmsetup load $1 && dmsetup suspend --nolockfs $1 && dmsetup resume $1; } # NAME, the new table on stdin; freezing the filesystem would cancel a replace
+swap() { dmsetup load $1 && dmsetup suspend --nolockfs $1 && dmsetup resume $1; } # NAME, the new table on stdin; without --nolockfs, dmsetup would freeze the filesystem: in 7.3 that fails during a replace
 speed() { echo $2 > /sys/fs/btrfs/$(ls /sys/fs/btrfs | grep -- -)/devinfo/$1/scrub_speed_max; } # DEVID BYTES-PER-SECOND
-finished() { for i in $(seq 300); do sleep 0.2; btrfs replace status -1 $M | grep -E "finished|cancel" && return; done; echo "BAD: the replace doesn't finish"; bad=1; }
-running() { btrfs replace status -1 $M | grep "% done" || { echo "BAD: the replace wasn't running"; bad=1; }; }
+finished() { for i in $(seq 300); do sleep 0.2; btrfs replace status -1 $M | grep finished && return; done; btrfs replace status -1 $M; echo "BAD: the replace didn't finish"; bad=1; }
+running() { for i in $(seq 100); do btrfs replace status -1 $M | grep "% done" && return; sleep 0.1; done; echo "BAD: the replace wasn't running"; bad=1; } # "btrfs replace start" returns before the replace has begun
 dust() { dmsetup create "$1" --table "0 $(blockdev --getsz "$2") dust $2 0 4096"; }
 field() { awk -v f="$1:" '$1==f{print $2}' /tmp/scrub; }        # of btrfs scrub -R's output
 # row LOGICAL ROWS: sets C to the start of the chunk, and P PP, A AP, B BP: devices and physical addresses of parity, data 0 and data 1 of the full stripe ROWS behind LOGICAL's.

@@ -2,7 +2,7 @@
 # run-vm BUILD_DIR GUEST_SCRIPT [LOG_DIR]
 # Boots BUILD_DIR's bzImage in QEMU and runs GUEST_SCRIPT there with bash, as root. The guest has 8 sparse empty disks (/dev/vda to /dev/vdh),
 # sees the host's /nix/store read-only, and LOG_DIR read-write at /out: guest.log, dmesg.log, console.log, exit-code. Exits as GUEST_SCRIPT does.
-# Env: MEM (4G), CPUS (3), DISK (10G), TIMEOUT in seconds (900), APPEND (extra kernel parameters).
+# Env: MEM (what a line "# MEM=6G" in the script says, or 4G), CPUS (3), DISK (10G), TIMEOUT in seconds (900), APPEND (extra kernel parameters).
 set -euo pipefail
 here=$(dirname "$(realpath "$0")"); build=$(realpath "$1") script=$(realpath "$2")
 log=${3:-$(mktemp -d "${TMPDIR:-/tmp}/btrfs-vm-log.XXXXXX")}; mkdir -p "$log"; log=$(realpath "$log"); cp "$script" "$log/guest-script"; cp "${script%/*}"/*.lib "$log/" 2>/dev/null || true
@@ -10,7 +10,7 @@ get() { nix-build --no-out-link "$here" -A "$1"; }
 tools=$(get tools) busybox=$(get busybox)/bin/busybox qemu=$(get qemu)/bin/qemu-system-x86_64
 work=$(mktemp -d "${TMPDIR:-/tmp}/btrfs-vm.XXXXXX"); trap 'rm -rf -- "${work:?}"' EXIT
 root=$work/root; mkdir -p "$root"/{bin,proc,sys,dev,nix/store,out,tmp,etc,mnt/test,mnt/scratch,run,var/tmp,root,home,usr/bin,sbin}
-cp "$busybox" "$root/bin/busybox"; ln -s "$tools/bin/bash" "$root/bin/sh"; ln -s "$tools/bin/bash" "$root/bin/bash"; ln -s "$tools/bin/env" "$root/usr/bin/env"
+cp "$busybox" "$root/bin/busybox"; ln -s "$tools/bin/bash" "$root/bin/sh"; ln -s "$tools/bin/bash" "$root/bin/bash"; ln -s "$tools/bin/env" "$root/usr/bin/env"; ln -s busybox "$root/bin/su"
 id=1000; { echo root:x:0:0:root:/root:/bin/sh; echo nobody:x:65534:65534:nobody:/:/bin/sh
     for u in fsgqa fsgqa2 123456-fsgqa; do id=$((id + 1)); echo "$u:x:$id:$id::/home:/bin/sh"; done; } > "$root/etc/passwd"
 sed -E 's/^([^:]*):x:([0-9]*):([0-9]*):.*/\1:x:\3:/' "$root/etc/passwd" > "$root/etc/group"; echo '127.0.0.1 localhost' > "$root/etc/hosts"
@@ -23,14 +23,15 @@ bb=/bin/busybox
 \$bb mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000,cache=loose,ro nixstore /nix/store
 \$bb mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000 out /out
 \$bb ln -sf /proc/self/fd /dev/fd; \$bb ln -sf /proc/mounts /etc/mtab; \$bb hostname vm; \$bb ip link set lo up
-export PATH=$tools/bin:$tools/sbin HOME=/root TMPDIR=/tmp DM_DISABLE_UDEV=1
-cd /tmp; bash /out/guest-script > /out/guest.log 2>&1; echo \$? > /out/exit-code
-dmesg > /out/dmesg.log; \$bb sync; \$bb poweroff -f
+export PATH=$tools/bin:$tools/sbin:/bin HOME=/root TMPDIR=/tmp DM_DISABLE_UDEV=1
+cd /tmp; bash /out/guest-script > /out/guest.log 2>&1; rc=\$?
+dmesg > /out/dmesg.log; \$bb sync; echo \$rc > /out/exit-code; \$bb poweroff -f
 INIT
 chmod +x "$root/init"; (cd "$root" && find . | "$busybox" cpio -o -H newc 2>/dev/null | gzip -1) > "$work/initramfs.gz"
 drives=(); for i in {1..8}; do truncate -s "${DISK:-10G}" "$work/disk$i"; drives+=(-drive "file=$work/disk$i,if=virtio,format=raw,cache=unsafe,discard=unmap"); done
 rm -f "$log/exit-code"
-timeout "${TIMEOUT:-900}" "$qemu" -enable-kvm -cpu host -m "${MEM:-4G}" -smp "${CPUS:-3}" -nographic -no-reboot \
+mem=${MEM:-$(sed -n 's/^# MEM=//p' "$script")}
+timeout --foreground "${TIMEOUT:-900}" "$qemu" -enable-kvm -cpu host -m "${mem:-4G}" -smp "${CPUS:-3}" -nographic -no-reboot \
     -kernel "$build/arch/x86/boot/bzImage" -initrd "$work/initramfs.gz" "${drives[@]}" \
     -virtfs local,path=/nix/store,mount_tag=nixstore,security_model=none,readonly=on,multidevs=remap \
     -virtfs "local,path=$log,mount_tag=out,security_model=mapped-xattr" \

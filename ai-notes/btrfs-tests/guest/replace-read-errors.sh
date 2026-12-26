@@ -4,7 +4,7 @@ dmsetup create aerr --table "0 $sz linear /dev/vda 0"; dmsetup create a --table 
 mkfs.btrfs -q -f -d raid1 -m raid1 /dev/mapper/a /dev/vdb; mount -o device=/dev/mapper/a,device=/dev/vdb /dev/mapper/a $M
 dd if=/dev/urandom of=$M/bad bs=1M count=1 oflag=direct status=none; dd if=/dev/urandom of=$M/good bs=16M count=1 oflag=direct status=none; sync
 logical=$(filefrag -v $M/bad | awk '$1=="0:"{sub(/\.\./,"",$4); print $4*4096}')
-s=$(($(btrfs-map-logical -l "$logical" /dev/mapper/a | awk '/device .dev.(vda|mapper.a)/{print $6; exit}') / 512)); n=2048
+s=$(($(btrfs-map-logical -l "$logical" /dev/mapper/a | awk '/device .dev.(vda|mapper.a|dm-1)/{print $6; exit}') / 512)) || exit 2; n=2048
 # reads of "bad" fail on the first disk, and everything there is slow
 dmsetup suspend --nolockfs a; dmsetup suspend --nolockfs aerr
 dmsetup reload aerr --table "0 $s linear /dev/vda 0

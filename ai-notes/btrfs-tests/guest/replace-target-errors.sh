@@ -1,4 +1,4 @@
-# "btrfs: don't finish a device replace whose target failed a write". The target's sectors 64M to 72M (or 500M to 508M) fail, so the replace
+# "btrfs: don't finish a device replace whose target failed a write". Writes to the target's bytes 64M to 72M (or 500M to 508M) fail, so the replace
 # must fail too, and the old device must stay. A target that can't take its super block must not make a filesystem on one device read-only.
 M=/mnt/test sz=$(blockdev --getsz /dev/vdd) bad=0
 run() { # LABEL TARGET_TYPE FIRST_BAD_SECTOR,COUNT EXPECTED_EXIT MKFS_OPTIONS...

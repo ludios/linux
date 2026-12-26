@@ -14,5 +14,5 @@ fd = new('whole'); n, e = fiemap(fd, 64 << 20, 1000); back = sum(b[0] < a[0] + a
 m = fiemap(fd, 64 << 20, 0)[0]; print('only counted:', m); sys.exit(back > 0 or n < 600 or m != n)
 P
 timeout 20 python3 -I /tmp/t.py whole || { echo "whole file: FAILED"; bad=1; }
-python3 -I /tmp/t.py part; rm /mnt/test/part & r=$!; for i in $(seq 20); do kill -0 $r 2> /dev/null || break; sleep 0.5; done
+timeout 20 python3 -I /tmp/t.py part || { echo "first block: FAILED"; bad=1; }; rm /mnt/test/part & r=$!; for i in $(seq 20); do kill -0 $r 2> /dev/null || break; sleep 0.5; done
 if kill -0 $r 2> /dev/null; then echo "rm after fiemap of the first block: HANGS"; bad=1; fi; exit ${bad:-0}

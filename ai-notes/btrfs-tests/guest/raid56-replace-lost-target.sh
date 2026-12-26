@@ -1,5 +1,5 @@
-# btrfs: raid56: don't write behind error_bitmap without a replace target
-. /out/raid56.lib
+# btrfs: raid56: don't write behind error_bitmap without a replace target (needs KASAN)
+. /out/raid56.lib; zgrep -q '^CONFIG_KASAN=y' /proc/config.gz || { echo "needs KASAN"; exit 77; }
 # a RAID5 of 4 disks is mounted while a replace is suspended and its target, which was scanned before, is gone; then the target comes back
 dmsetup create t --table "$(plain t /dev/vde)"
 mkfs.btrfs -q -f -b 3G -d raid5 -m raid1 /dev/vda /dev/vdb /dev/vdc /dev/vdd 2>/dev/null; mount -o nodatacow /dev/vda $M

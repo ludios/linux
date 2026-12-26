@@ -5,6 +5,8 @@ import errno, fcntl, os, struct, sys; bad = 0
 for f, n in ('hole', 1 << 20), ('data', 65536), ('data', 1 << 20):
     b = bytearray(struct.pack('QQQQ', 0, n, 65536, 0) + bytes(65536))
     try: r = fcntl.ioctl(os.open(f, os.O_RDONLY), 0xc0209442, b, True)
-    except OSError as e: sys.exit('no GET_CSUMS' if e.errno != errno.ENOTTY else 0)
+    except OSError as e:
+        if e.errno != errno.ENOTTY: raise
+        print('no GET_CSUMS'); sys.exit(77)
     bad |= r; print(f, n, 'returned', r)
 sys.exit(bad != 0)"

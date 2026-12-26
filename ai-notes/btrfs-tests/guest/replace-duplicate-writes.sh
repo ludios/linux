@@ -16,7 +16,8 @@ python3 -I -c "
 f = open('$M/nocow', 'r+b')
 for i in range(20): f.write(b'N' * 1048576)
 "; sync; table "$good"; echo "the target failed from $p% to $(pct)% of the copy"
-wait $r; echo "replace: exit $?"; btrfs replace status -1 $M; dev=$(btrfs filesystem show $M | grep -o '/dev/mapper/.*')
+wait $r; echo "replace: exit $?"; btrfs replace status -1 $M | tee /tmp/s; dev=$(btrfs filesystem show $M | grep -o '/dev/mapper/.*')
 umount $M; btrfs device scan --forget; echo 3 > /proc/sys/vm/drop_caches; mount -o ro $dev $M || { echo "NOT MOUNTABLE from $dev"; exit 1; }
 python3 -I -c "
-d = open('$M/nocow', 'rb').read(); old = sum(d[i:i+4096] != b'N' * 4096 for i in range(0, len(d), 4096)); print(old, 'blocks have old content'); exit(old > 0)"
+d = open('$M/nocow', 'rb').read(); old = sum(d[i:i+4096] != b'N' * 4096 for i in range(0, len(d), 4096)); print(old, 'blocks have old content'); exit(old > 0)" || exit 1
+! grep -q ' 0 write errs' /tmp/s || { echo 'no write failed'; exit 2; }

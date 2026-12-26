@@ -26,6 +26,6 @@ for i in range(60): # the number varies a bit, so keep stepping around it after 
     else: lo = n; n = (n + hi) // 2 if hi - n > 1 else n + 1
 else: print('did not hit the path allocation, last trace:', trace); sys.exit(2)
 print(f'allocation {n} failed in', ' < '.join(trace[:2])); print('sync:', os.strerror(r), '; next sync:', os.strerror(again))
-c = sh(f'btrfs check {D}'); print(*[l for l in (c.stdout + c.stderr).splitlines() if re.search('block group|rror', l)], sep='\n'); sys.exit(c.returncode != 0)
+c = sh(f'btrfs check {D}'); print(*[l for l in (c.stdout + c.stderr).splitlines() if re.search('block group|rror', l)], sep='\n'); sys.exit(c.returncode != 0 or not r or again != 0)
 P
 python3 -I /tmp/t.py

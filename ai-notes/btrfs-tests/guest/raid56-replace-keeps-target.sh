@@ -1,4 +1,4 @@
-# btrfs: raid56: write the whole data stripe to the target of a replace
+# btrfs: raid56: write the whole data stripe to the target of a replace (passes without it; it fails if that is also done where the replace has copied already)
 . /out/raid56.lib
 # a write that only fails on the source of a replace, and one next to it later: after the replace, the file must have the data of the first one
 for d in a b c; do dmsetup create $d --table "$(plain $d /dev/vd$d)"; done
