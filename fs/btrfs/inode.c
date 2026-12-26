@@ -4149,9 +4149,6 @@ cache_index:
 	 */
 	inode->last_unlink_trans = inode->last_trans;
 
-	/* Same logic: a rename may have replaced a name of the inode. */
-	inode->last_replaced_trans = inode->last_trans;
-
 	/*
 	 * Same logic as for last_unlink_trans. We don't persist the generation
 	 * of the last transaction where this inode was used for a reflink
@@ -8103,7 +8100,6 @@ struct inode *btrfs_alloc_inode(struct super_block *sb)
 	ei->csum_bytes = 0;
 	ei->dir_index = 0;
 	ei->last_unlink_trans = 0;
-	ei->last_replaced_trans = 0;
 	ei->last_reflink_trans = 0;
 	ei->last_log_commit = -1;
 
