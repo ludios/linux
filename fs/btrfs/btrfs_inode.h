@@ -137,8 +137,9 @@ enum {
 	BTRFS_INODE_ROOT_STUB,
 	/*
 	 * Set when the inode got a hard link in another directory than the one
-	 * of the name that was linked. Only valid if last_unlink_trans is the
-	 * current transaction. Protected by the VFS inode lock.
+	 * of the name that was linked, or if that name was gone. Only valid if
+	 * last_unlink_trans is the current transaction. Protected by the VFS
+	 * inode lock.
 	 */
 	BTRFS_INODE_LINKED_ACROSS_DIRS,
 	/*
