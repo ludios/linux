@@ -1041,6 +1041,13 @@ static int unlink_inode_for_log_replay(struct walk_control *wc,
 	struct btrfs_trans_handle *trans = wc->trans;
 	int ret;
 
+	/*
+	 * Keep the link count as it is, and let fixup_inode_link_counts() set
+	 * the right one in the end. If it came from the log, then it may not
+	 * include this name, and decrementing it could make it drop below 0.
+	 */
+
+	inc_nlink(&inode->vfs_inode);
 	ret = btrfs_unlink_inode(trans, dir, inode, name);
 	if (ret) {
 		btrfs_abort_log_replay(wc, ret,
@@ -1249,7 +1256,6 @@ static int unlink_refs_not_in_log(struct walk_control *wc,
 			continue;
 		}
 
-		inc_nlink(&inode->vfs_inode);
 		btrfs_release_path(wc->subvol_path);
 
 		ret = unlink_inode_for_log_replay(wc, dir, inode, &victim_name);
@@ -1316,7 +1322,6 @@ next:
 			continue;
 		}
 
-		inc_nlink(&inode->vfs_inode);
 		btrfs_release_path(wc->subvol_path);
 
 		ret = unlink_inode_for_log_replay(wc, dir, inode, &victim_name);
@@ -2488,7 +2493,6 @@ static noinline int check_item_in_log(struct walk_control *wc,
 	if (ret)
 		goto out;
 
-	inc_nlink(&inode->vfs_inode);
 	ret = unlink_inode_for_log_replay(wc, dir, inode, &name);
 	/*
 	 * Unlike dir item keys, dir index keys can only have one name (entry) in
