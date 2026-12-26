@@ -4157,6 +4157,13 @@ cache_index:
 	 */
 	inode->last_reflink_trans = inode->last_trans;
 
+	/*
+	 * And if there are several names, assume that one of them was added in
+	 * another directory in that transaction.
+	 */
+	if (vfs_inode->i_nlink > 1)
+		set_bit(BTRFS_INODE_LINKED_ACROSS_DIRS, &inode->runtime_flags);
+
 	path->slots[0]++;
 	if (vfs_inode->i_nlink != 1 ||
 	    path->slots[0] >= btrfs_header_nritems(leaf))
