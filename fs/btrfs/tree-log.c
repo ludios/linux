@@ -3875,6 +3875,27 @@ static int inode_logged(const struct btrfs_trans_handle *trans,
 }
 
 /*
+ * The same as inode_logged(), but don't say no while another task is logging the
+ * inode: wait until it is done. btrfs_log_inode() only sets ->logged_trans just
+ * before it unlocks the log_mutex.
+ */
+static int inode_logged_or_logging(const struct btrfs_trans_handle *trans,
+				   struct btrfs_inode *inode)
+{
+	int ret;
+
+	/* As in inode_logged(), this value never changes back. */
+	if (data_race(inode->logged_trans) == trans->transid)
+		return 1;
+
+	mutex_lock(&inode->log_mutex);
+	ret = inode_logged(trans, inode, NULL);
+	mutex_unlock(&inode->log_mutex);
+
+	return ret;
+}
+
+/*
  * Delete a directory entry from the log if it exists.
  *
  * Returns < 0 on error
@@ -7025,6 +7046,8 @@ static int btrfs_log_inode(struct btrfs_trans_handle *trans,
 	if (S_ISDIR(inode->vfs_inode.i_mode) && inode_only == LOG_INODE_ALL)
 		full_dir_logging = true;
 
+	mutex_lock(&inode->log_mutex);
+
 	/*
 	 * If we are logging a directory while we are logging dentries of the
 	 * delayed items of some other inode, then we need to flush the delayed
@@ -7054,14 +7077,17 @@ static int btrfs_log_inode(struct btrfs_trans_handle *trans,
 	 * memory, and once they are hit, the items are flushed asynchronously.
 	 * However the limit is quite high, so lets prevent deep levels of
 	 * recursion to happen by limiting the maximum depth to be 1.
+	 *
+	 * Flush them under the log_mutex: the insertions come before the
+	 * deletions, so if a rename in this directory came in between, we would
+	 * see that the old names are gone, but not the new one, and
+	 * btrfs_log_new_name() wouldn't know that we are logging the directory.
 	 */
 	if (full_dir_logging && ctx->logging_new_delayed_dentries) {
 		ret = btrfs_commit_inode_delayed_items(trans, inode);
 		if (ret)
-			goto out;
+			goto out_unlock;
 	}
-
-	mutex_lock(&inode->log_mutex);
 
 	/*
 	 * For symlinks, we must always log their content, which is stored in an
@@ -7309,7 +7335,6 @@ log_extents:
 
 out_unlock:
 	mutex_unlock(&inode->log_mutex);
-out:
 	btrfs_free_path(path);
 	btrfs_free_path(dst_path);
 
@@ -8203,8 +8228,11 @@ void btrfs_log_new_name(struct btrfs_trans_handle *trans,
 	/*
 	 * if this inode hasn't been logged and directory we're renaming it
 	 * from hasn't been logged, we don't need to log it
+	 *
+	 * But if another task is logging one of them, it may have seen that the
+	 * old names are gone, but not the new name.
 	 */
-	ret = inode_logged(trans, inode, NULL);
+	ret = inode_logged_or_logging(trans, inode);
 	if (ret < 0) {
 		goto out;
 	} else if (ret == 0) {
@@ -8215,7 +8243,7 @@ void btrfs_log_new_name(struct btrfs_trans_handle *trans,
 		 * NULL), check if old_dir was logged - if it was not we can return and
 		 * do nothing.
 		 */
-		ret = inode_logged(trans, old_dir, NULL);
+		ret = inode_logged_or_logging(trans, old_dir);
 		if (ret < 0)
 			goto out;
 		else if (ret == 0)
@@ -8239,7 +8267,7 @@ void btrfs_log_new_name(struct btrfs_trans_handle *trans,
 	 * Don't look at ->logged_trans for this: it's 0 if the directory was
 	 * evicted and loaded again after it was logged.
 	 */
-	ret = old_dir ? inode_logged(trans, old_dir, NULL) : 0;
+	ret = old_dir ? inode_logged_or_logging(trans, old_dir) : 0;
 	if (ret < 0)
 		goto out;
 	if (ret) {
