@@ -441,6 +441,17 @@ static void steal_rbio(struct btrfs_raid_bio *src, struct btrfs_raid_bio *dest)
 	if (!test_bit(RBIO_CACHE_READY_BIT, &src->flags))
 		return;
 
+	/*
+	 * During a device replace, @src has what the source device has.  If
+	 * @dest isn't part of the same replace, that may have finished, and P/Q
+	 * must match its target now.
+	 */
+	if (src->bioc->replace_nr_stripes &&
+	    (!dest->bioc->replace_nr_stripes ||
+	     src->bioc->stripes[src->real_stripes].dev !=
+	     dest->bioc->stripes[dest->real_stripes].dev))
+		return;
+
 	for (i = 0; i < dest->nr_pages; i++) {
 		struct page *p = src->stripe_pages[i];
 
