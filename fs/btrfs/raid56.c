@@ -1448,11 +1448,20 @@ static void generate_pq_vertical(struct btrfs_raid_bio *rbio, int sectornr)
  */
 static bool replace_target_incomplete(const struct btrfs_raid_bio *rbio)
 {
+	struct btrfs_fs_info *fs_info = rbio->bioc->fs_info;
 	struct btrfs_block_group *bg;
 	bool ret;
 
-	bg = btrfs_lookup_block_group(rbio->bioc->fs_info,
-				      rbio->bioc->full_stripe_logical);
+	/*
+	 * If the replace has finished since this write was mapped, then a write
+	 * that was mapped later may have been here first, and the source doesn't
+	 * have its data.
+	 */
+	if (READ_ONCE(fs_info->dev_replace.tgtdev) !=
+	    rbio->bioc->stripes[rbio->real_stripes].dev)
+		return false;
+
+	bg = btrfs_lookup_block_group(fs_info, rbio->bioc->full_stripe_logical);
 	if (!bg)
 		return false;
 	ret = test_bit(BLOCK_GROUP_FLAG_REPLACE_UNCOPIED, &bg->runtime_flags);
