@@ -4691,6 +4691,8 @@ find_next_key:
 				btrfs_release_path(path);
 				goto again;
 			} else {
+				if (sret < 0)
+					ret = sret;
 				goto out;
 			}
 		}

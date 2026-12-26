@@ -4275,6 +4275,8 @@ static noinline int log_dir_items(struct btrfs_trans_handle *trans,
 	min_key.offset = min_offset;
 
 	ret = btrfs_search_forward(root, &min_key, path, trans->transid);
+	if (ret < 0)
+		goto done;
 
 	/*
 	 * we didn't find anything from this transaction, see if there
