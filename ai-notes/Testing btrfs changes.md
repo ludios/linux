@@ -10,10 +10,12 @@ Everything needs only nix, `/dev/kvm` and a checkout. nixpkgs comes from `<nixpk
 	./run-vm /tmp/k-light guest/fsync-names.sh   # one script in a VM with 8 empty 10 GB disks; prints the log directory
 	./run-tests /tmp/k-light /tmp/logs           # every test in guest/, 4 VMs at a time
 	TIMEOUT=7200 ./run-xfstests /tmp/k-light /tmp/x 3 btrfs/001 btrfs/002 ...
+	./run-crashfuzz /tmp/k-light /tmp/f 600 3 SEED   # random ops, fsync, power failure: 3 workers for 600 s
 
 - `guest/*.sh` has a test for almost every btrfs fix of this fork that isn't from upstream ("Btrfs changes from 6.18 to 7.3.md" marks the exceptions), and for some that are. The first lines of each name the commit. Without its fix, each fails, except where they say otherwise. Run them all after moving a branch to a newer release. "(7.3)" in the first line: only 7.3 had the bug, so that the test passes on 6.18 without a fix.
 - A guest script runs as root under bash with the tools of `default.nix` in PATH, including gcc and python3. Its exit status is the result. Put more files into the log directory to have them at `/out`.
 - Use a tree of your own for a build (`git worktree` or `git clone --shared`): the work tree of this checkout belongs to everybody. An incremental build after a change to one `.c` file takes about a minute with the light configuration.
+- Run `run-crashfuzz` after any change to the log tree or to link, unlink, rename, truncate or eviction. It does random operations, copies the disk after an fsync, mounts the copy as after a power failure, compares it with a model of what must have survived, and runs `btrfs check`: about 1,500 power failures a minute with 3 workers on a light kernel. It shortens what fails to a few operations and saves that as `case-*.json` for `run-crashfuzz ... replay`. It exits with 1 for anything but the known open bugs (`KNOWN` in `crashfuzz.py`). A run of 10 minutes doesn't find what is rare: one bug here took 14,000 rounds. It runs one operation at a time, so it doesn't look for races: for those see `guest/fsync-rename-race.sh`.
 - `run-tests` prints "skip" for a test that can't see its bug on this kernel (`seed-add-fails` and `raid56-replace-lost-target` need KASAN) or that a known bug stopped (`zoned-active-limit`), and fails a test during which the kernel complained, unless the script says "# May warn: ...". A line "# MEM=6G" in a script sets the VM's memory.
 - To limit the time of a VM, set `TIMEOUT` (seconds). `timeout 60 ./run-vm ...` ends only the script and leaves QEMU running.
 - A debug kernel is 5 to 10 times slower, and slower still on a busy machine, so that tests with timing in them can fail there for no reason. Prove function on the light kernel, and use the debug one for what only it can see.
@@ -36,6 +38,7 @@ Everything needs only nix, `/dev/kvm` and a checkout. nixpkgs comes from `<nixpk
 
 - btrfs-progs scans all block devices, and reads from null_blk succeed without filling the buffer, so an old super block that is left in the buffer makes /dev/nullb0 a member of the filesystem. `btrfs check` then reports "bad tree block ..., have=0" for a good filesystem, about once in 30 times. `run-vm` boots with `null_blk.nr_devices=0` for that.
 - There is no udev in the VM. `DM_DISABLE_UDEV=1` (which `run-vm` sets) makes dmsetup create its nodes itself; else it hangs.
+- `btrfs check` 7.3 prints "Missing file extent item for inode ..." and exits with 0 if a part of a prealloc extent that isn't at its start was written and cloned. If a hole item comes before the clone, it fails with "odd csum item" instead. Both are mistakes in `check_prealloc_data_ref()`, not in the filesystem.
 - btrfs remembers scanned devices. After copying or renaming a device, unmount it and use `btrfs device scan --forget`, else the copy with the same fsid mounts as the original, or a stale member device is used.
 - mkfs from current btrfs-progs turns on no-holes, free-space-tree and block-group-tree. Bugs of the older formats need `-O ^no-holes`, `-O ^block-group-tree` and so on, and `-n 4k` gives deeper trees.
 - O_DIRECT writes in 6.18 are buffered writes unless the file is NODATASUM and the data profile is single or raid0.
@@ -48,4 +51,5 @@ Everything needs only nix, `/dev/kvm` and a checkout. nixpkgs comes from `<nixpk
 - nixpkgs's `xfstests` works in the VM without changes. On a busy machine, 280 btrfs tests on a light kernel take a few hours of one VM, so deal them out to 2 or 3.
 - `btrfs/142` and `btrfs/143` loop forever here: `_btrfs_direct_read_on_mirror` waits for a reader with a pid of the wrong parity. Leave them out.
 - These fail with and without this fork's fixes: btrfs/177 and 253 (the test parses sizes as whole GiB, or expects other chunk sizes than on these disks), generic/746 (`rm: missing operand` in the test itself), and on 6.18 btrfs/354 (needs newer lzo checks of the kernel). btrfs/011 fails now and then, when its replace ends before the cancel.
+- generic/044 and 046 (7.3) fail if a commit falls into the test, so on a busy machine, and always with `MOUNT_OPTIONS='-o commit=5'`.
 - For a change to fsync or the log tree, also run the generic tests of the `log` group (the files in xfstests' `tests/generic/` whose `_begin_fstest` line names it).

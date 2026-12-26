@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# run-crashfuzz BUILD_DIR LOG_DIR SECONDS WORKERS SEED [key=value ...]   random fsyncs and power failures, WORKERS at a time
+# run-crashfuzz BUILD_DIR LOG_DIR replay CASE...                         run cases (case-*.json, worker*.ops) that an earlier run saved
+# See crashfuzz.py for the options and what is checked. Exits with 1 if it found something that isn't a known open bug, 124 if the VM crashed or hung.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")"); build=$1 log=$2; shift 2
+mkdir -p "$log"; cp "$here/crashfuzz.py" "$log/"
+if [ "$1" = replay ]; then shift; cases=$(mktemp -d "$log/replay.XXXX"); cp "$@" "$cases/"; args="replay ${cases##*/}/*" limit=900
+else rm -f "$log"/worker*; args=$(printf '%q ' "$@") limit=$(($1 + 600)); fi
+script=$(mktemp "${TMPDIR:-/tmp}/crashfuzz.XXXXXX"); trap 'rm -f "$script"' EXIT
+echo "mount -o remount,size=3G /dev/shm; dmesg -n 1; cd /out; python3 -I crashfuzz.py $args" > "$script"
+rc=0; TIMEOUT=${TIMEOUT:-$limit} "$here/run-vm" "$build" "$script" "$log" || rc=$?
+cat "$log/guest.log" "$log"/worker*.err 2>/dev/null || true
+grep -h -A12 'TESTER ERROR' "$log"/worker*.log 2>/dev/null | head -n 40 || true; grep -h DONE "$log"/worker*.log 2>/dev/null || true
+exit $rc
