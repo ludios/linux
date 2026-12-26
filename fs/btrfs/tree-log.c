@@ -7369,26 +7369,78 @@ out_unlock:
 }
 
 /*
+ * Look in the log if a directory was logged in LOG_INODE_ALL mode. Only this
+ * logs a range of indexes that has no end. Start with the last range, as only
+ * the entries that were renamed since then can have a range behind that one.
+ */
+static int dir_logged_all(struct btrfs_inode *dir)
+{
+	struct btrfs_root *log = dir->root->log_root;
+	const u64 ino = btrfs_ino(dir);
+	BTRFS_PATH_AUTO_FREE(path);
+	struct btrfs_key key;
+	int ret;
+
+	path = btrfs_alloc_path();
+	if (!path)
+		return -ENOMEM;
+
+	key.objectid = ino;
+	key.type = BTRFS_DIR_LOG_INDEX_KEY;
+	key.offset = (u64)-1;
+	ret = btrfs_search_slot(NULL, log, &key, path, 0, 0);
+	if (ret < 0)
+		return ret;
+
+	while (true) {
+		struct btrfs_dir_log_item *item;
+
+		ret = btrfs_previous_item(log, path, ino, BTRFS_DIR_LOG_INDEX_KEY);
+		if (ret)
+			return ret < 0 ? ret : 0;
+
+		item = btrfs_item_ptr(path->nodes[0], path->slots[0],
+				      struct btrfs_dir_log_item);
+		if (btrfs_dir_log_end(path->nodes[0], item) == (u64)-1)
+			return 1;
+	}
+}
+
+/*
  * Check if we need to log a directory because an inode lost a name in it.
+ * Returns 1 if so, 0 if not, or a negative value on error.
  *
  * need_log_inode() isn't enough for this, as the directory may be in the log
  * only in LOG_INODE_EXISTS mode, for example because the inode has just taken
  * the old name of the directory. Then the log doesn't say which names are gone.
  */
-static bool need_log_old_parent(const struct btrfs_trans_handle *trans,
-				struct btrfs_inode *dir)
+static int need_log_old_parent(const struct btrfs_trans_handle *trans,
+			       struct btrfs_inode *dir)
 {
-	bool ret;
+	int ret;
 
 	if (need_log_inode(trans, dir))
-		return true;
+		return 1;
 
 	spin_lock(&dir->lock);
 	ret = (dir->logged_trans == trans->transid &&
 	       !test_bit(BTRFS_INODE_DIR_LOGGED_ALL, &dir->runtime_flags));
 	spin_unlock(&dir->lock);
+	if (!ret)
+		return 0;
 
-	return ret;
+	/*
+	 * The flag is lost if the directory was evicted. Don't log it again
+	 * without need, as this would commit the transaction, because
+	 * last_unlink_trans is pessimistic after a reload.
+	 */
+	ret = dir_logged_all(dir);
+	if (ret < 0)
+		return ret;
+	if (ret)
+		set_bit(BTRFS_INODE_DIR_LOGGED_ALL, &dir->runtime_flags);
+
+	return !ret;
 }
 
 static int btrfs_log_all_parents(struct btrfs_trans_handle *trans,
@@ -7486,8 +7538,11 @@ static int btrfs_log_all_parents(struct btrfs_trans_handle *trans,
 			if (IS_ERR(dir_inode))
 				return PTR_ERR(dir_inode);
 
-			if (!need_log_old_parent(trans, dir_inode)) {
+			ret = need_log_old_parent(trans, dir_inode);
+			if (ret <= 0) {
 				btrfs_add_delayed_iput(dir_inode);
+				if (ret < 0)
+					return ret;
 				continue;
 			}
 
