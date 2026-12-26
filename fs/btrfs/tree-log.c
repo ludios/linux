@@ -4368,14 +4368,11 @@ static noinline int log_dir_items(struct btrfs_trans_handle *trans,
 	 * entries we should not remove at log replay time.
 	 */
 search:
-	ret = btrfs_search_slot(NULL, root, &min_key, path, 0, 0);
+	ret = btrfs_search_slot_for_read(root, &min_key, path, 1, 0);
 	if (ret > 0) {
-		ret = btrfs_next_item(root, path);
-		if (ret > 0) {
-			/* There are no more keys in the inode's root. */
-			ret = 0;
-			goto done;
-		}
+		/* There are no more keys in the inode's root. */
+		ret = 0;
+		goto done;
 	}
 	if (ret < 0)
 		goto done;
