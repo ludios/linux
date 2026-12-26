@@ -6931,6 +6931,9 @@ static int log_delayed_deletion_items(struct btrfs_trans_handle *trans,
 				      const struct list_head *delayed_del_list,
 				      struct btrfs_log_ctx *ctx)
 {
+	const u64 first_copied = btrfs_get_first_dir_index_to_log(inode);
+	const struct btrfs_delayed_item *last;
+
 	/*
 	 * We are deleting dir index items from the log tree or adding range
 	 * items to it.
@@ -6940,7 +6943,14 @@ static int log_delayed_deletion_items(struct btrfs_trans_handle *trans,
 	if (list_empty(delayed_del_list))
 		return 0;
 
-	if (ctx->logged_before)
+	/*
+	 * An item that log_dir_items() has just copied can have a delayed
+	 * deletion, too, if its insertion was flushed to the subvolume tree.
+	 */
+	last = list_last_entry(delayed_del_list, struct btrfs_delayed_item,
+			       log_list);
+	if (ctx->logged_before ||
+	    (first_copied != 0 && last->index >= first_copied))
 		return log_delayed_deletions_incremental(trans, inode, path,
 							 delayed_del_list, ctx);
 
