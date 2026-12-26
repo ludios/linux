@@ -25,7 +25,7 @@ KEEP, PUNCH, ZERO = 1, 2, 16
 # Open bugs in "Btrfs changes from 6.18 to 7.3.md": a deleted file, a removed name of a file, or data that was truncated away comes back.
 KNOWN = {'OLD_FILE_BACK', 'STALE_NAME_F', 'DUPNAME', 'OLD_TAIL', 'ODD_CSUM', 'AFTER_XCHG', 'AFTER_WHITE', 'AFTER_REPLACE'}
 # And these lose a file or a name. After an exchange or a rename with a whiteout, any such loss counts as the open bug; after a rename over a file that
-# has other names, only that of this file or name. xchg=0 white=0 hl=0 avoids them all.
+# has other names, only that of this file or name. xchg=0 white=0 link=0 mlink=0 hl=0 avoids them all.
 LOSS = {'LOST_INODE', 'LOST_DEEP', 'LOST_NAME', 'WRONG_NAME', 'LOST_NAME_F'}
 IMG = 256 << 20
 
@@ -298,6 +298,7 @@ class Run:
             fd = os.open(self.w.mnt, os.O_RDONLY); b = bytearray(8)
             try: fcntl.ioctl(fd, 0x80089418, b); fcntl.ioctl(fd, 0x40089416, bytes(b))
             finally: os.close(fd)
+            self.xchg = self.white = False; self.replaced = set()
         elif k == 'crash': self.crash()
         else: raise RuntimeError(f'unknown op {op}')
     def synced(self, i):
@@ -331,9 +332,9 @@ class Run:
             if bad: raise Fail(*bad[0])
             self.verify(R)
         except Fail as f:
-            f.msg += shown; open_bug = 'XCHG' if self.xchg else 'WHITE' if self.white else 'REPLACE' if f.what & self.replaced else None
-            if f.kind in LOSS and open_bug: raise Fail('AFTER_' + open_bug, str(f))
-            raise
+            open_bug = 'XCHG' if self.xchg else 'WHITE' if self.white else 'REPLACE' if f.what & self.replaced else None
+            if f.kind not in LOSS or not open_bug: f.msg += shown; raise
+            self.open_bug = Fail('AFTER_' + open_bug, str(f))      # the kernel log and btrfs check come first
         w.splat()
         if self.v: print('   after the crash:', self.show(R), {i: (len(v['c']), [(b, v['c'][b], v['c'][min(b + 4095, len(v['c']) - 1)]) for b in range(0, len(v['c']), 4096)]) for i, v in R.ino.items() if v['t'] == 'f'})
         w.umount()

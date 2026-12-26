@@ -10,6 +10,11 @@ for i in a b; do ln $M/t/$i $M/n/$i; rm $M/t/$i; done; f n/b; crash; expect n/a 
 fresh "the old directory is fsynced"; mkdir $M/c; echo 1 > $M/c/b; sync; ln $M/c/b $M/a; rm $M/c/b; f c; crash; expect a
 fresh "the old directory is in the log already"; mkdir $M/d; echo 1 > $M/d/a; sync; touch $M/d/y; f d; mkdir $M/n; ln $M/d/a $M/n/a; rm $M/d/a; f d; crash; expect n/a
 fresh "the file is evicted after the link"; mkdir $M/c; echo 1 > $M/b; sync; ln $M/b $M/c/b; for i in 1 2 3; do echo 2 > /proc/sys/vm/drop_caches; done; rm $M/b; f .; crash; expect c/b
+fresh "the link is made from an open file whose name is gone"; mkdir $M/d $M/e; echo 1 > $M/d/a; ln $M/d/a $M/e/b; sync
+python3 -I -c "
+import os, sys; m = sys.argv[1]; fd = os.open(m + '/d/a', os.O_RDONLY); os.unlink(m + '/d/a')
+d = os.open(m + '/d', os.O_RDONLY); os.fsync(d); os.link(f'/proc/self/fd/{fd}', m + '/d/c', follow_symlinks=True)" $M || bad=1
+rm $M/e/b; f e; crash; expect d/c
 fresh "an fsync of a directory still logs all new files below it"; mkdir $M/m; echo 1 > $M/f; sync
 ln $M/f $M/m/f2; mkdir -p $M/m/x/y; ln $M/f $M/m/x/y/l; touch $M/m/x/y/q; f m; crash; expect f m/f2 m/x/y/l m/x/y/q
 fresh "lock files made with link() don't cause commits"; mkdir $M/d; touch $M/h; sync; touch $M/d/x; f d; c=$(commits)
