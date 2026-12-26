@@ -9,13 +9,18 @@ fresh "maildir delivery of two files, fsync of the second"; mkdir $M/t $M/n; ech
 for i in a b; do ln $M/t/$i $M/n/$i; rm $M/t/$i; done; f n/b; crash; expect n/a n/b
 fresh "the old directory is fsynced"; mkdir $M/c; echo 1 > $M/c/b; sync; ln $M/c/b $M/a; rm $M/c/b; f c; crash; expect a
 fresh "the old directory is in the log already"; mkdir $M/d; echo 1 > $M/d/a; sync; touch $M/d/y; f d; mkdir $M/n; ln $M/d/a $M/n/a; rm $M/d/a; f d; crash; expect n/a
-fresh "the inode is in the log, but not the new directory of its other name"; mkdir $M/d; echo 1 > $M/d/a; sync
-mkdir $M/n; ln $M/d/a $M/n/a; ln $M/d/a $M/d/b; f d; rm $M/d/a $M/d/b; f d; crash; expect n/a
+fresh "the file is evicted after the link"; mkdir $M/c; echo 1 > $M/b; sync; ln $M/b $M/c/b; for i in 1 2 3; do echo 2 > /proc/sys/vm/drop_caches; done; rm $M/b; f .; crash; expect c/b
 fresh "an fsync of a directory still logs all new files below it"; mkdir $M/m; echo 1 > $M/f; sync
 ln $M/f $M/m/f2; mkdir -p $M/m/x/y; ln $M/f $M/m/x/y/l; touch $M/m/x/y/q; f m; crash; expect f m/f2 m/x/y/l m/x/y/q
 fresh "lock files made with link() don't cause commits"; mkdir $M/d; touch $M/h; sync; touch $M/d/x; f d; c=$(commits)
 for i in $(seq 20); do echo $i > $M/d/t; ln $M/d/t $M/d/lock; rm $M/d/t $M/d/lock; echo $i >> $M/h; f h; echo $i >> $M/d/x; f d; done
 c=$(($(commits) - c)); [ $c = 0 ] || { echo "  $c COMMITS for 20 locks"; bad=1; }
+none() { c=$(($(commits) - c)); [ $c = 0 ] || { echo "  $c COMMITS"; bad=1; }; }
+fresh "other links and unlinks of committed files don't cause commits: a link in the same directory, two links that are removed, a backup before a replacement"
+mkdir $M/d $M/e $M/old; for i in $(seq 20); do echo $i > $M/d/$i; echo $i > $M/d/l$i; ln $M/d/l$i $M/e/l$i; ln $M/d/l$i $M/old/l$i; done; sync; c=$(commits)
+for i in $(seq 20); do ln $M/d/$i $M/d/b$i; rm $M/d/$i; f d; done; none; c=$(commits)
+for i in $(seq 20); do rm $M/d/l$i $M/e/l$i; f d e; done; none; c=$(commits)
+for i in $(seq 20); do ln $M/d/b$i $M/old/$i; echo new > $M/d/t; f d/t; mv $M/d/t $M/d/b$i; f d; done; none; crash; expect d/b1 d/b20 old/1 old/20 old/l1
 fresh "an fsync of a new directory with a hard link in it, in a new directory, doesn't cause a commit"; c=$(commits)
 for i in $(seq 20); do mkdir -p $M/p$i/d; touch $M/p$i/d/x; ln $M/p$i/d/x $M/p$i/d/y; f p$i/d; done; c=$(($(commits) - c)); [ $c = 0 ] || { echo "  $c COMMITS for 20 directories"; bad=1; }
 crash; expect p1/d/x p1/d/y p20/d/x p20/d/y
