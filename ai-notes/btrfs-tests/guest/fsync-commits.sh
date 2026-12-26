@@ -23,14 +23,13 @@ def files(*dirs):
     for d in dirs:
         mk(d)
         for i in range(N): put(f'{d}/f{i}')
-def T(name, step, most=0, setup=None, end=None):           # d and e have committed files, b0 and b1 have second and third links to those of d
+def T(name, step, most=0, setup=None):                     # d and e have committed files, b0 and b1 have second and third links to those of d
     global bad
     subprocess.run(['mkfs.btrfs', '-q', '-f', '/dev/vda'], check=True); subprocess.run(['mount', '-o', 'commit=300', '/dev/vda', M], check=True)
     files('d', 'e'); [mk(x) for x in ('db', 'tmp', 'b0', 'b1', 'b2')]; wal()
     for i in range(N): ln(f'd/f{i}', f'b0/f{i}'); ln(f'd/f{i}', f'b1/f{i}')
     if setup: setup()
     os.sync(); c, t = commits(), time.time(); [step(i) for i in range(N)]; t = time.time() - t
-    if end: end()
     c = commits() - c; bad += c > most; print(f'{c:4}{t * 1000:7.0f} ms  {name}' + (f'  <<< TOO MANY, at most {most}' if c > most else ''), flush=True)
     subprocess.run(['umount', M], check=True)
 
@@ -73,6 +72,9 @@ T('exchange a directory with a new one', lambda i: (mk('d/n'), put('d/n/x', 1), 
 T('rename with a whiteout', lambda i: (ren(f'd/f{i}', f'd/g{i}', 4), wal()))
 T('write, fsync, truncate, rename over an old file', lambda i: (put('d/t', 1, 70000), os.truncate(P('d/t'), 5000), ren('d/t', f'd/f{i}'), wal()), 1)
 T('chmod, evict, append, fsync a file with other names', lambda i: (os.chmod(P(f'd/f{i}'), 0o600), evict(), app(f'd/f{i}')))
+T('fsync a changed directory, evict it, append to and fsync an old file in it', lambda i: (put(f'd/n{i}'), fsync('d'), os.chmod(P(f'd/f{i}'), 0o600), evict(), app(f'd/f{i}')), N // 2) # upstream: a directory that was evicted commits at its own fsync
+T('the same with a rename', lambda i: (put(f'd/n{i}'), fsync('d'), os.chmod(P(f'd/f{i}'), 0o600), evict(), ren(f'd/f{i}', f'd/r{i}'), wal()), N // 2)
+T('unlink evicted files, fsync of the directory', lambda i: (os.chmod(P(f'd/f{i}'), 0o600), evict(), rm(f'd/f{i}'), fsync('d')), N) # upstream: half as many, but it loses a file if a link into another directory came first
 T('unlink evicted files', lambda i: (os.chmod(P(f'd/f{i}'), 0o600), evict(), rm(f'd/f{i}'), app('b0/wal')))
 T('rename a file into a new directory, write one with the old name, fsync it', lambda i: (mk(f'e/{i}'), ren(f'd/f{i}', f'e/{i}/f'), put(f'd/f{i}', 1)), N) # upstream loses the renamed file
 T('replace a file, sometimes with an fsync', lambda i: (put('d/t', i % 2 == 0), ren('d/t', 'd/conf'), wal()), N // 2) # upstream loses the name
