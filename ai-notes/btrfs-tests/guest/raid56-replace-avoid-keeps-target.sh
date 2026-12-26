@@ -1,4 +1,4 @@
-# btrfs: raid56: don't overwrite what a replace has rebuilt on its target; btrfs: forget the cached RAID56 stripes when a replace finishes
+# btrfs: raid56: don't overwrite what a replace has rebuilt on its target; btrfs: raid56: don't take cached sectors of a replaced device
 . /out/raid56.lib
 # The source of a "replace start -r" has wrong data without a checksum in sectors 0, 5 and 9 of a data stripe. The replace rebuilds them from the parity.
 # Then a small write to sector 0 of another data stripe must leave them alone on the target, also if the filesystem was mounted again meanwhile.

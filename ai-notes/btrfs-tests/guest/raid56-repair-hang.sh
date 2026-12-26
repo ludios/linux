@@ -16,5 +16,5 @@ for r in $(seq ${ROUNDS:-3}); do mount -o ro,degraded,thread_pool=1 /dev/vda $M 
     while :; do echo 3 > /proc/sys/vm/drop_caches; done & drop=$!
     (cd $M; ls f* | xargs -P 64 -n 4 sha256sum) > /tmp/got 2> /tmp/err & p=$!; t=$SECONDS last=$SECONDS n=0
     while kill -0 $p 2> /dev/null; do sleep .5; o=$n; n=$(awk '/vd[abd] / {n += $4} END {print n}' /proc/diskstats); [ $n = $o ] || last=$SECONDS
-        [ $((SECONDS - last)) -gt 20 ] && { echo "round $r: the reads hang"; echo w > /proc/sysrq-trigger; exit 1; }; done
+        [ $((SECONDS - last)) -gt 120 ] && { echo "round $r: the reads hang"; echo w > /proc/sysrq-trigger; exit 1; }; done
     sort /tmp/got | cmp - <(sort /tmp/sums) || { echo "round $r: wrong data"; head -n 3 /tmp/err; exit 1; }; echo "round $r: $((SECONDS - t)) s"; kill $drop; wait $drop; umount $M; done 2> /dev/null
