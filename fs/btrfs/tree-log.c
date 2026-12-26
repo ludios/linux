@@ -7297,6 +7297,10 @@ log_extents:
 	}
 
 	spin_lock(&inode->lock);
+	if (full_dir_logging)
+		set_bit(BTRFS_INODE_DIR_LOGGED_ALL, &inode->runtime_flags);
+	else if (!ctx->logged_before)
+		clear_bit(BTRFS_INODE_DIR_LOGGED_ALL, &inode->runtime_flags);
 	inode->logged_trans = trans->transid;
 	/*
 	 * Don't update last_log_commit if we logged that an inode exists.
@@ -7360,6 +7364,29 @@ out_unlock:
 		btrfs_log_put_delayed_items(inode, &delayed_ins_list,
 					    &delayed_del_list);
 	}
+
+	return ret;
+}
+
+/*
+ * Check if we need to log a directory because an inode lost a name in it.
+ *
+ * need_log_inode() isn't enough for this, as the directory may be in the log
+ * only in LOG_INODE_EXISTS mode, for example because the inode has just taken
+ * the old name of the directory. Then the log doesn't say which names are gone.
+ */
+static bool need_log_old_parent(const struct btrfs_trans_handle *trans,
+				struct btrfs_inode *dir)
+{
+	bool ret;
+
+	if (need_log_inode(trans, dir))
+		return true;
+
+	spin_lock(&dir->lock);
+	ret = (dir->logged_trans == trans->transid &&
+	       !test_bit(BTRFS_INODE_DIR_LOGGED_ALL, &dir->runtime_flags));
+	spin_unlock(&dir->lock);
 
 	return ret;
 }
@@ -7459,7 +7486,7 @@ static int btrfs_log_all_parents(struct btrfs_trans_handle *trans,
 			if (IS_ERR(dir_inode))
 				return PTR_ERR(dir_inode);
 
-			if (!need_log_inode(trans, dir_inode)) {
+			if (!need_log_old_parent(trans, dir_inode)) {
 				btrfs_add_delayed_iput(dir_inode);
 				continue;
 			}

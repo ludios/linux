@@ -141,6 +141,12 @@ enum {
 	 * current transaction. Protected by the VFS inode lock.
 	 */
 	BTRFS_INODE_LINKED_ACROSS_DIRS,
+	/*
+	 * Set when a directory was logged in LOG_INODE_ALL mode. Only valid if
+	 * logged_trans is the current transaction. Protected by the inode's
+	 * lock. Lost if the inode is evicted, and then we log it once more.
+	 */
+	BTRFS_INODE_DIR_LOGGED_ALL,
 };
 
 /* in memory btrfs inode */
