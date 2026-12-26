@@ -3941,7 +3941,7 @@ void btrfs_del_dir_entries_in_log(struct btrfs_trans_handle *trans,
 	BTRFS_PATH_AUTO_FREE(path);
 	int ret;
 
-	ret = inode_logged(trans, dir, NULL);
+	ret = inode_logged_or_logging(trans, dir);
 	if (ret == 0)
 		return;
 	if (ret < 0) {
@@ -3979,7 +3979,7 @@ void btrfs_del_inode_ref_in_log(struct btrfs_trans_handle *trans,
 	struct btrfs_root *root = dir->root;
 	int ret;
 
-	ret = inode_logged(trans, inode, NULL);
+	ret = inode_logged_or_logging(trans, inode);
 	if (ret == 0)
 		return;
 	else if (ret < 0) {
@@ -8137,7 +8137,7 @@ void btrfs_record_replaced_inode(struct btrfs_trans_handle *trans,
 	    !S_ISDIR(victim->vfs_inode.i_mode))
 		return;
 
-	if (inode_logged(trans, victim, NULL) != 0 &&
+	if (inode_logged_or_logging(trans, victim) != 0 &&
 	    inode_logged(trans, inode, NULL) != 1 &&
 	    inode_logged(trans, old_dir, NULL) != 1)
 		btrfs_set_log_full_commit(trans);
@@ -8206,23 +8206,22 @@ void btrfs_record_unlink_dir(struct btrfs_trans_handle *trans,
 	 * btrfs_del_inode_ref_in_log(). But in case of a link and an unlink,
 	 * btrfs_log_new_name() didn't log the new name, as the inode wasn't
 	 * logged, so the log must not be used anymore.
-	 */
-	ret = inode_logged(trans, dir, NULL);
-	if (ret != 0 && !for_rename)
-		btrfs_set_log_full_commit(trans);
-	if (ret == 1)
-		return;
-
-	/*
-	 * when renaming files across directories, if the directory
+	 *
+	 * Otherwise, when renaming files across directories, if the directory
 	 * there we're unlinking from gets fsync'd later on, there's
 	 * no way to find the destination directory later and fsync it
 	 * properly.  So, we have to be conservative and force commits
-	 * so the new name gets discovered.
+	 * so the new name gets discovered. Do both under the log_mutex, so that
+	 * no other task can log the directory in between.
 	 */
 	mutex_lock(&dir->log_mutex);
-	dir->last_unlink_trans = trans->transid;
+	ret = inode_logged(trans, dir, NULL);
+	if (ret != 1)
+		dir->last_unlink_trans = trans->transid;
 	mutex_unlock(&dir->log_mutex);
+
+	if (ret != 0 && !for_rename)
+		btrfs_set_log_full_commit(trans);
 }
 
 /*
@@ -8267,7 +8266,7 @@ void btrfs_record_dir_removal(struct btrfs_trans_handle *trans,
 
 	btrfs_record_snapshot_destroy(trans, dir);
 	if (inode->generation < trans->transid &&
-	    inode_logged(trans, inode, NULL) != 0)
+	    inode_logged_or_logging(trans, inode) != 0)
 		btrfs_set_log_full_commit(trans);
 }
 
