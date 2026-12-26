@@ -8771,7 +8771,8 @@ static int btrfs_rename(struct mnt_idmap *idmap,
 
 			btrfs_record_replaced_inode(trans, BTRFS_I(new_inode),
 						    BTRFS_I(old_inode),
-						    BTRFS_I(old_dir));
+						    BTRFS_I(old_dir),
+						    BTRFS_I(new_dir));
 			/* The inode may have other names, as in btrfs_unlink(). */
 			btrfs_record_unlink_dir(trans, BTRFS_I(new_dir),
 						BTRFS_I(new_inode), false);
@@ -8795,6 +8796,9 @@ static int btrfs_rename(struct mnt_idmap *idmap,
 
 	ret = btrfs_add_link(trans, BTRFS_I(new_dir), BTRFS_I(old_inode),
 			     &new_fname.disk_name, false, index);
+	/* Set by btrfs_record_replaced_inode(). Errors before this abort. */
+	clear_bit_unlock(BTRFS_INODE_REPLACING_NAME,
+			 &BTRFS_I(new_dir)->runtime_flags);
 	if (unlikely(ret)) {
 		btrfs_abort_transaction(trans, ret);
 		goto out_fail;
