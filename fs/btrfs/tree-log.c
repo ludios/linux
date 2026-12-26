@@ -1826,7 +1826,7 @@ static int count_inode_refs(struct btrfs_inode *inode, struct btrfs_path *path)
 	while (1) {
 		ret = btrfs_search_slot(NULL, inode->root, &key, path, 0, 0);
 		if (ret < 0)
-			break;
+			return ret;
 		if (ret > 0) {
 			if (path->slots[0] == 0)
 				break;
