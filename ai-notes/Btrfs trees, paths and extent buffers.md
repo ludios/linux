@@ -18,12 +18,12 @@ This note covers the b-tree code (`ctree.c`, `locking.c`, `tree-mod-log.c`, `acc
 - `ins_len > 0` is the number of bytes to make room for: data plus `sizeof(struct btrfs_item)`, or only the added data when `search_for_extension` is set and the item exists.
 - An insert-style search (`ins_len > 0`) for a key that already exists returns -EOVERFLOW rather than 0 when the existing item plus the new one couldn't fit in one leaf (`split_leaf()` with `extend`). Code that expects -EEXIST must handle both.
 - `ins_len < 0` announces a deletion: nodes that are less than half full go to `balance_level()` on the way down (which merges only below a quarter), and level 1 stays write locked. `ins_len == 0` with `cow == 1` modifies in place. A nonzero `ins_len` with `cow == 0` hits a `BUG_ON`.
-- **Changing the key in slot 0 needs the parents.** `fixup_low_keys()` rewrites the parents' keys through the path; only a kernel with CONFIG_BTRFS_DEBUG and lockdep notices that they aren't locked. With `ins_len == 0` and no `keep_locks`, they are already unlocked. So before `btrfs_set_item_key_safe()`, `btrfs_truncate_item()` from the front or `btrfs_del_items()` can touch slot 0, search with a nonzero `ins_len` (which keeps the upper locks while the slot is 0) or with `keep_locks`.
+- **Changing the key in slot 0 needs the parents.** `fixup_low_keys()` rewrites the parents' keys through the path; only a kernel with CONFIG_BTRFS_DEBUG and lockdep notices that they aren't locked. With `ins_len == 0` and no `keep_locks`, they are already unlocked. So before `btrfs_set_item_key_safe()`, `btrfs_truncate_item()` from the front or `btrfs_del_items()` can touch slot 0, search with `ins_len < 0`, which keeps the upper locks while the slot is 0, or with `keep_locks`. `ins_len > 0` keeps them only for a key that isn't there yet: if the leaf has room and the key is its first one, the parents are unlocked.
 - A search restarts internally whenever it had to read a block, get write locks higher up, or split or balance: nothing that you read from a node before the call is still valid after it.
 
 ### Path flags
 
-- `lowest_level`: stop at this level. When the key isn't found there, `slots[lowest_level]` is the insertion position, so the child that covers the key is at the slot before it. If the tree is lower than that, the search ends at the leaf and `nodes[lowest_level]` is NULL: check it. `cow` with `lowest_level` or `keep_locks` takes write locks from the root down.
+- `lowest_level`: stop at this level. When the key isn't found there, `slots[lowest_level]` is the insertion position, so the child that covers the key is at the slot before it (or at slot 0 if that is the position). If the tree is lower than that, the search ends at the leaf and `nodes[lowest_level]` is NULL: check it. `cow` with `lowest_level` or `keep_locks` takes write locks from the root down.
 - `keep_locks`: don't unlock a parent as soon as its child is locked. `unlock_up()` still unlocks high levels that no key change and no step to the next leaf can need. `btrfs_find_next_key()` needs `keep_locks` or `skip_locking`.
 - `skip_locking`: take only references. Safe only for blocks that can't change: commit roots, or trees that no one else can reach.
 - `search_commit_root`: start at `root->commit_root`; requires `skip_locking`. See "Commit roots".
@@ -72,7 +72,7 @@ This note covers the b-tree code (`ctree.c`, `locking.c`, `tree-mod-log.c`, `acc
 ## Commit roots
 
 - `switch_commit_roots()` replaces every `commit_root` under `down_write(commit_root_sem)` once no other handle is left (`TRANS_STATE_COMMIT_DOING`). It also runs from `qgroup_account_snapshot()`.
-- A reader of a commit root must be protected by one of: `commit_root_sem` held for read; a transaction handle, which keeps the commit from getting that far; the pause that the commit imposes on scrub (`btrfs_scrub_pause()`); or `need_commit_sem`. Without one, the old root's blocks can be freed and reused for other data under the reader, which shows up as transid errors or wrong results. After you drop `commit_root_sem`, release the path and search again by key.
+- A reader of a commit root must be protected by one of: `commit_root_sem` held for read; a transaction handle, which keeps the commit from getting that far (not the one with which the committer itself runs); the pause that the commit imposes on scrub (`btrfs_scrub_pause()`); or `need_commit_sem`. Without one, the old root's blocks can be freed and reused for other data under the reader, which shows up as transid errors or wrong results. After you drop `commit_root_sem`, release the path and search again by key.
 
 ## Insertion and deletion helpers
 

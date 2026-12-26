@@ -1,6 +1,6 @@
 This note is a checklist, drawn from the bugs that btrfs fixes really repaired, for reviewing a diff that touches fs/btrfs; read it before you review one, and use the tables to look up range ends, helper contracts and feature combinations.
 
-The rules come from the 433 btrfs commits with a `Fixes:` tag between v6.12 and 2026-12-24, in Linus's tree and `for-next`. "Grave" counts those that lost or corrupted data, used freed memory, deadlocked or aborted a transaction; the classes are one reader's judgement. Each commit named here is a fix, given as an example of the mistake it repaired. Many are newer than 6.18.71 and 7.3.10, so the code around your diff may still have the mistake. A name in quotes ending in ".md" is a sibling note.
+The rules come from the 433 btrfs commits with a `Fixes:` tag between v6.12 and 2026-12-24, in Linus's tree and `for-next`. "Grave" counts those that lost or corrupted data, used freed memory, deadlocked or aborted a transaction; the classes, which cover 426 of them, are one reader's judgement. Each commit named here is a fix, given as an example of the mistake it repaired. Many are newer than 6.18.71 and 7.3.10, so the code around your diff may still have the mistake. A name in quotes ending in ".md" is a sibling note.
 
 ## Where the bugs are
 
@@ -147,7 +147,7 @@ For each changed function, ask what it does in each setup.
 | Data relocation inode | Offsets are block group offsets; compression and ordinary COW rules don't apply | ae4316f332e0 |
 | NODATASUM | Nothing to verify or repair against. The flag can also come from the mount option, without NODATACOW | d00b85308abe, 15f7c86215e8 |
 | Zoned (13% of all fixes) | Writes only at the write pointer, freed space unusable until reset, limited active zones, conventional zones mixed in | 2620bd97e034, 5e79f39fbeea |
-| raid-stripe-tree (experimental) | Another tree must be updated for each write, and the log tree doesn't hold its items, so fsync needs a commit | f2f4336e8a1c |
+| raid-stripe-tree (experimental) | Another tree must be updated for each data write of a mirrored or striped profile, and the log tree doesn't hold its items, so fsync needs a commit | f2f4336e8a1c |
 
 ## User interface, disk data and assertions
 
@@ -160,9 +160,9 @@ For each changed function, ask what it does in each setup.
 
 ## What looks like a bug but isn't
 
-- **Ignored result of `btrfs_set_extent_bit()` or `btrfs_clear_extent_bit()`.** They retry failed allocations themselves. Only setting a lock bit can fail, with `-EEXIST`.
+- **Ignored result of `btrfs_set_extent_bit()` or `btrfs_clear_extent_bit()`.** They retry failed allocations themselves and don't fail. `btrfs_try_lock_extent()` can return false, and `btrfs_convert_extent_bit()` -ENOMEM.
 - **`btrfs_end_transaction()` after `btrfs_abort_transaction()`.** This is required.
-- **An error without an abort in a function that only the commit calls.** After `btrfs_start_dirty_block_groups()`, `btrfs_commit_transaction()` aborts for it (599fdbf3e309). An error up to there only ends the handle, so the callee must abort.
+- **An error without an abort in a function that only the commit calls**, after it has changed something. After `btrfs_start_dirty_block_groups()`, `btrfs_commit_transaction()` aborts for it (599fdbf3e309). An error up to there only ends the handle, so the callee must abort.
 - **`btrfs_qgroup_free_data()` twice for one range.** It frees only what still carries `EXTENT_QGROUP_RESERVED`. A second release of `bytes_may_use` for that range is a real bug (71d71bd5f9d0).
 - **Lockless reads with `READ_ONCE()` or `data_race()`** whose result only steers a heuristic or is checked again under the lock. The comparison must also tolerate a torn value: in 986bf6ed44df a test for equality with the running transaction is safe where "greater than zero" isn't.
 - **`btrfs_mark_bg_unused()` after `bg->lock` was dropped.** Deletion checks again whether the group is used.
@@ -172,9 +172,9 @@ Before you report, name a caller, a setup and an order of events that reach the 
 
 ## Is it already fixed?
 
-1. `git fetch` Linus's tree and the btrfs `for-next` branch. Search both for follow-ups to the commit that brought the bug: `git log --oneline --grep=FIRST_12_DIGITS linus/master btrfs-devel/for-next -- fs/btrfs`. This finds `Fixes:` lines, reverts and mentions.
+1. `git fetch` Linus's tree and the `for-next` branch of https://github.com/btrfs/linux (`btrfs-devel` below). Search both for follow-ups to the commit that brought the bug: `git log --oneline --grep=FIRST_12_DIGITS linus/master btrfs-devel/for-next -- fs/btrfs`. This finds `Fixes:` lines, reverts and mentions.
 2. Read the later history of the function, whatever the messages say: `git log -L:FUNCTION:fs/btrfs/FILE.c v7.3..linus/master`. Many fixes have no `Fixes:` tag, among them 940983a30003 (roots left on a freed transaction's `switch_commits` list) and c0c1d820ec64 (file lost after link, unlink and fsync).
-3. For-next commits get a new hash when they are merged, so compare by subject. A stable backport names its origin in a line `commit SHA upstream.` or `[ Upstream commit SHA ]`.
+3. For-next commits usually have another hash in Linus's tree, so compare by subject. A stable backport names its origin in a line `commit SHA upstream.` or `[ Upstream commit SHA ]`.
 4. Check the code as well as the log: a stable backport may hold only part of the fix. `git log -S'CODE'` shows when a line came or went.
 5. Look for a fix of the fix, with step 1 on the fix's own hash. Chains are common: b48c980b6a7e, 532085d00eb5, d70033b25409; or 19eff93dc738, b8883b61f2fc, 9caa079fe66b.
 6. Search the linux-btrfs list on lore.kernel.org for the function name: a fix may be posted and not merged.

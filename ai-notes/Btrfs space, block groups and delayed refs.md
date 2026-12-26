@@ -16,7 +16,7 @@ There is one space_info per type: DATA, METADATA, SYSTEM, or DATA|METADATA when 
 | `bytes_readonly` | the unused part of read-only block groups, plus the super block stripes (`bytes_super`) |
 | `bytes_zone_unusable` | zoned: freed or skipped space behind the write pointer, and zone capacity that is missing from the zone size |
 
-- A byte must be in exactly one of the counters from `bytes_used` to `bytes_zone_unusable`. Every transition moves it under one hold of `space_info->lock`, or first adds and then subtracts.
+- An allocated, pinned or reserved byte must be in exactly one of the counters from `bytes_used` to `bytes_zone_unusable`. Every transition moves it under one hold of `space_info->lock`, or first adds and then subtracts.
 - `bytes_may_use` and `bytes_pinned` change only through the `btrfs_space_info_update_*()` helpers, which warn and clamp to 0 on underflow. `bytes_zone_unusable` has such a helper too, but `btrfs_free_reserved_bytes()` and the zone reset in zoned.c change it directly. `bytes_used`, `bytes_reserved` and `bytes_readonly` are plain u64 and wrap silently.
 - Whoever lowers a counter or raises `total_bytes` must call `btrfs_try_granting_tickets()` before it drops the lock, or `btrfs_return_free_space()`, which first refills the global reserve. Otherwise waiters sleep although there is space.
 - `max_extent_size` caches the largest hole seen at the last ENOSPC. Code that returns free space must reset it to 0, or later allocations fail early.
@@ -106,7 +106,7 @@ There is one space_info per type: DATA, METADATA, SYSTEM, or DATA|METADATA when 
 | FLUSH_FREE_SPACE_INODE | flushes itself | data chunk allocation only |
 | FLUSH_DATA, FLUSH_ALL | async worker, killable | everything; no handle |
 | FLUSH_ALL_STEAL | async worker, killable | the same, then steals from the global reserve; for operations that free space |
-| FLUSH_ZONED_RELOCATION (7.3, 814c3b4ea357) | flushes itself | data relocation on zoned |
+| FLUSH_ZONED_RELOCATION (7.3, 814c3b4ea357) | flushes itself | data chunk allocation only, as it must not start another relocation; used by data relocation on zoned |
 
 - What a waiter may hold, above all no handle in a mode that can commit, is in `Btrfs locking and waiting rules.md`.
 - NO_FLUSH, FLUSH_ALL and FLUSH_ALL_STEAL yield to any waiting ticket. The other modes yield only to `priority_tickets`.
@@ -117,7 +117,7 @@ There is one space_info per type: DATA, METADATA, SYSTEM, or DATA|METADATA when 
 **Overcommit** (`btrfs_can_overcommit()`, `calc_available_free_space()`) is only for metadata and system, never for data or mixed. It lets reservations exceed `total_bytes` by a part of the unallocated space, after subtracting one data chunk.
 
 - Unallocated space is `fs_devices->per_profile_avail[]`, from a simulated allocation (2672a26a7551, in this fork, but not in 6.18.y, which keeps the array up to date without using it, and divides `free_chunk_space` by the profile's factor, which is wrong on uneven devices). FLUSH_ALL may use an eighth of it in 6.18; in 7.3, FLUSH_ALL and FLUSH_ALL_STEAL may use 1/64 (574d93fc62e2). All other modes may use half.
-- `Btrfs devices, RAID, scrub and bios.md` says who must update it. U64_MAX means unknown (always on zoned, or after `-ENOMEM`), and 7.3 then uses the old estimate.
+- `Btrfs devices, RAID, scrub and bios.md` says who must update it. U64_MAX means unknown (always on zoned, or after `-ENOMEM`); callers then use the old estimate.
 
 **Preemptive reclaim** is for the metadata primary only and does nothing while tickets wait, so it can't be what unblocks them.
 
@@ -127,7 +127,7 @@ There is one space_info per type: DATA, METADATA, SYSTEM, or DATA|METADATA when 
 
 - References: 1 for the rbtree; 1 for `bg_list`, whichever list that is (`new_bgs`, `unused_bgs`, `reclaim_bgs`, `deleted_bgs`, a retry list, 7.3: `fully_remapped_bgs`); 1 each for `dirty_list`, `io_list`, the caching control, the discard list, a cluster, and the list of active zones. The space_info's list holds none.
 - `unused_bgs_lock` protects `bg_list`, except that `new_bgs` belongs to the handle. BLOCK_GROUP_FLAG_NEW keeps `btrfs_mark_bg_unused()` from stealing a group off `new_bgs`. Moving between lists keeps the reference.
-- `btrfs_make_block_group()` must set `bg->space_info` before the group is in the rbtree, where lockless users find it, and before it adds free space. 6.18 gets the second wrong, which on zoned can dereference NULL (776924b2d9c4, in this fork).
+- `btrfs_make_block_group()` must set `bg->space_info` before the group is in the rbtree, where others find it, and before it adds free space. 6.18 gets the second wrong, which on zoned can dereference NULL (776924b2d9c4, in this fork).
 - **Read-only** is a counter, `bg->ro`. `inc_block_group_ro()` moves the free part (and zone_unusable) to `bytes_readonly`; `btrfs_dec_block_group_ro()` moves it back. While `ro` is raised, every byte that becomes free must go to `bytes_readonly`, as `btrfs_free_reserved_bytes()` and `unpin_extent_range()` do. A group with `swap_extents` can't become read-only (`-ETXTBSY`). Call `btrfs_inc_block_group_ro()` without a handle: unless the mount is read-only, it joins a transaction and may wait for a commit.
 - **Caching**: `caching_thread()` reads commit roots under `commit_root_sem`, from the v1 cache if enabled, then from the free space tree, and otherwise from the extent tree. An error in the free space tree gives CACHE_ERROR; there is no fallback to the extent tree. Zoned groups are never cached this way. Before a range is pinned or excluded, the group must be cached at least up to it, or the range is later added as free.
 - **Size classes** (data, not zoned): up to 128K, up to 8M, larger. The first allocation sets the class, and a group that becomes empty loses it. Under pressure (LOOP_WRONG_SIZE_CLASS) an allocation may enter a group of another class. `btrfs_add_reserved_bytes()` returns `-EAGAIN` if another task set a different class or the group became read-only. Nothing is reserved then, and the allocator must go on searching.
@@ -150,7 +150,7 @@ There is one space_info per type: DATA, METADATA, SYSTEM, or DATA|METADATA when 
 - Until phase 2 has run, code that looks up these items must accept `-ENOENT`.
 - `btrfs_chunk_alloc()` returns 1 if it allocated, 0 if it wasn't needed, and a negative error. It returns `-ENOSPC` at once if `trans->allocating_chunk` is set, for SYSTEM, and if a chunk is needed but `space_info->full` is set.
 - Reserve system space before every change to the chunk tree, and call `btrfs_trans_release_chunk_metadata()` after it. Code that holds `chunk_mutex` (chunk allocation and removal) calls `check_system_chunk()`, which asserts the mutex. All other code calls `btrfs_reserve_chunk_metadata()`, which takes and drops the mutex itself, so calling it with the mutex held deadlocks. Both create a system chunk if needed but swallow errors, so the chunk tree change can still fail with `-ENOSPC`; `do_chunk_alloc()` and `btrfs_remove_chunk()` then create a system chunk themselves and retry once.
-- System chunks also go to the superblock's `sys_chunk_array`. Too many of them in one transaction give `-EFBIG` and an abort.
+- System chunks also go to the superblock's `sys_chunk_array`. If that is full (seen after many chunk allocations in one transaction), the result is `-EFBIG` and an abort.
 - `full` is set after a failed allocation. Only a new or grown device, removed device extents, a commit with BTRFS_TRANS_HAVE_FREE_BGS, or a new block group clear it. On zoned sub-groups only the last one does.
 - The hole search, and why `bg->flags` and the chunk item must contain `map->on_disk_type` and not `map->type`, are in `Btrfs devices, RAID, scrub and bios.md`.
 - `btrfs_remove_chunk()` removes the device extents before it takes `chunk_mutex`, because COW in the device tree may itself allocate a chunk.
@@ -169,13 +169,13 @@ There is one space_info per type: DATA, METADATA, SYSTEM, or DATA|METADATA when 
 - It changes together with the extent tree, when a delayed ref runs. On disk, pinned space is therefore free, which is right for the state after the commit.
 - `extent_count` must be exact, since conversion and loading return `-EIO` if it isn't. `update_free_space_extent_count()` converts a group to bitmaps above `bitmap_high_thresh` and back 100 extents below it. `bg->free_space_lock` serialises this. 7.3 skips a conversion that fails with `-ENOMEM` (828ec765f796), where 6.18 aborts.
 - New groups have BLOCK_GROUP_FLAG_NEEDS_FREE_SPACE, and get their items with the first change or in phase 2, whichever comes first. BLOCK_GROUP_FLAG_FREE_SPACE_ADDED tells a running rebuild to skip them.
-- The tree is trusted only with FREE_SPACE_TREE_VALID in `compat_ro_flags`. A writer that doesn't maintain the tree must clear the bit. A missing bit causes a rebuild at the next read-write mount. The block group tree and remap tree features need a valid free space tree.
+- The tree is trusted only with FREE_SPACE_TREE_VALID in `compat_ro_flags`. A writer that doesn't maintain the tree must clear the bit. A missing bit causes a rebuild at the next read-write mount, or, with the block group tree or remap tree features, a refused mount.
 - BTRFS_FS_FREE_SPACE_TREE_UNTRUSTED makes caching use the extent tree, until the new tree is in the commit root. A failed rebuild leaves it set on purpose (3565893cc72c, in both trees).
-- **While `BTRFS_FS_CREATING_FREE_SPACE_TREE` is set, `btrfs_run_delayed_refs()` returns 0 without running anything, so nothing may commit.** Such a commit writes trees whose blocks have no extent items, and a later drop of one aborts with "unable to find ref byte nr". `btrfs_create_free_space_tree()` keeps the rule by using one transaction. `btrfs_rebuild_free_space_tree()` has used several since 882af9f13e83 and breaks it in both trees; tests showed that the next mount fails. It also doesn't clear FREE_SPACE_TREE_VALID first, so after a crash in the middle a partial tree is trusted.
+- **While `BTRFS_FS_CREATING_FREE_SPACE_TREE` is set, `btrfs_run_delayed_refs()` returns 0 without running anything, so nothing may commit.** Such a commit writes trees whose blocks have no extent items, and a later drop of one aborts with "unable to find ref byte nr". `btrfs_create_free_space_tree()` keeps the rule by using one transaction. `btrfs_rebuild_free_space_tree()` has used several since 882af9f13e83 and breaks it in both releases; tests showed that the next mount fails. It also doesn't clear FREE_SPACE_TREE_VALID first, so after a crash in the middle a partial tree is trusted. This fork uses one transaction again.
 
 ## Free space cache v1
 
-- 7.3: the mount options `space_cache` and `space_cache=v1` only warn and turn the cache off. But a filesystem whose superblock has an active v1 cache, mounted without an option, still uses it. af8841bbe1f8 and 324ad3a98975 remove the code after 7.3.
+- 6.18 uses the v1 cache if a mount option says so, or without an option if the super block has an active one. 7.3 never does (545e560a5b0f): the options `space_cache` and `space_cache=v1` only warn, and the first read-write mount deletes an existing cache. af8841bbe1f8 and 324ad3a98975 remove the code after 7.3.
 - A cache file is valid only if its generation matches the inode item, and `cache_save_setup()` first sets the generation to 0, so that a crash leaves an invalid cache and not a stale one. `load_free_space_cache()` also needs free space equal to length minus used minus `bytes_super`; otherwise the group is cached from the extent tree.
 - In memory, `ctl->tree_lock` protects extents and bitmaps. A range that is being trimmed is in neither, but on `trimming_ranges` under `cache_writeout_mutex`, or the cache on disk would lack it.
 
@@ -197,7 +197,7 @@ There is one space_info per type: DATA, METADATA, SYSTEM, or DATA|METADATA when 
 - `extent_op`: after a successful add the head owns it. If the add fails, the caller frees it. The same holds for the qgroup record, except that the caller frees it if one for this extent existed already.
 - Tree blocks: `node->ref_mod` must be 1. A larger value means a wrong count somewhere.
 - `btrfs_run_delayed_refs(trans, min_bytes)`: 0 runs what is ready now; U64_MAX runs until nothing is left, and creates pending block groups. Running refs queues more refs, because it changes trees. It aborts the transaction itself on an error.
-- `btrfs_ref`: exactly one of `ref_root` and `parent` identifies the backref. `owning_root` is only for simple quotas. `btrfs_init_tree_ref()` and `btrfs_init_data_ref()` set `skip_qgroup` unless both roots are subvolumes.
+- `btrfs_ref`: exactly one of `ref_root` and `parent` identifies the backref. `owning_root` is only for simple quotas. `btrfs_init_tree_ref()` and `btrfs_init_data_ref()` set `skip_qgroup` unless `ref_root` is a subvolume, and `mod_root` too if it isn't 0.
 - `btrfs_cross_ref_exist()` (NOCOW): a false "shared" only costs a COW, a false "not shared" corrupts a snapshot. When `check_committed_ref()` counts inline refs, it must skip the owner ref of simple quotas.
 - 7.3: blocks of the remap tree have delayed refs but no extent items (efcab3176eb2).
 
@@ -218,7 +218,7 @@ There is one space_info per type: DATA, METADATA, SYSTEM, or DATA|METADATA when 
 - `btrfs_qgroup_trace_extent_nolock()` needs an earlier `xa_reserve()`, and returns 1 if a record exists already; the caller then frees its own.
 - When tracing costs too much or fails, `qgroup_mark_inconsistent()` stops the accounting until a rescan. That is always legal in full mode, and does nothing in simple mode.
 - Rescan: the worker goes through the extent tree's commit root in order. Live accounting skips extents at or above `qgroup_rescan_progress`, and handles those below. Moving the progress without holding both sides consistent counts extents twice or never.
-- **Simple mode** charges each extent to the root that allocated it, for its whole life. Data extents need an owner ref item, inserted by `alloc_reserved_file_extent()`; metadata uses the block's owner. Only extents from generation `qgroup_enable_gen` on count. Each delta goes to all ancestors, and `excl` equals `rfer`. 7.3 warns and returns 0 for a missing qgroup, and clamps on underflow (f13342e15dea, 99aacd195141); 6.18 returns `-ENOENT` and wraps.
+- **Simple mode** charges each extent to the root that allocated it, for its whole life. Data extents need an owner ref item, inserted by `alloc_reserved_file_extent()`; metadata uses the block's owner. Only extents from generation `qgroup_enable_gen` on count. Each delta goes to all ancestors, and `excl` equals `rfer`. 7.3 warns and returns 0 for a missing qgroup, and clamps on underflow (f13342e15dea, 99aacd195141); 6.18 returns `-ENOENT` (not in this fork) and wraps.
 - A subvolume's qgroup may go only when its root item is gone, and in simple mode only when its usage is 0, since its extents can outlive it in snapshots.
 
 ## Fixes after v7.3 that neither tree has
@@ -233,7 +233,7 @@ Judged by subject in each release's log; compare the code before you report one 
 | 3bb5ed05c1ead | the rest of the unused block groups is dropped from the list after one error |
 | 94973b2c09147 | block group reference leak between scrub and `btrfs_delete_unused_bgs()` |
 | 5612507486cdb, cd5e2d2f2ea2b | system chunk ENOSPC when many groups are deleted |
-| b6064073f5e33 * | 7.3 only: stale per-profile space after a failed shrink |
+| b6064073f5e33 * | `space_info->full` and, in 7.3, the per-profile space are stale after a failed shrink |
 | 9caa079fe66b1 | periodic reclaim never starts on a growing filesystem |
 | d263246fbde6c * | trim of a device replace target |
 | a22acd489f3e8, 4b085509c59e7, e9dadc7699246 | zoned: zone_unusable underflow, `alloc_offset` rewound past another allocation, chunk allocation race |

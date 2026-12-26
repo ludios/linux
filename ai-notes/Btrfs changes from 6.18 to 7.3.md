@@ -1,10 +1,10 @@
 What changed in fs/btrfs between 6.18.y and 7.3.y, how each area was checked in December 2026, which bugs that found, and which of them are still open. Read it before moving a branch or a machine from 6.18 to 7.3, and before you take a btrfs fix, so that you don't check the same thing twice.
 
-State: 6.18.71 and 7.3.10 (7.3.11 has no btrfs change), Linus's tree of 2026-12-24, btrfs `for-next` of 2026-12-25. "Both" means both releases. "Tested" means that a script failed in a VM without the fix; "argued" means that the code was read to the end but nothing was run.
+State: 6.18.71 and 7.3.10 (7.3.11 has no btrfs change), Linus's tree of 2026-12-24, btrfs `for-next` of 2026-12-25. "Both" means both releases. "Tested" means that a script failed in a VM without the fix, or showed the bug if there is no fix; "argued" means that the code was read to the end but nothing was run.
 
 ## Size and how to list it
 
-`git log --no-merges v6.18..v7.3 -- fs/btrfs` has 855 commits, and `v6.18.71..v7.3.10` still differs in 103 files (+14,200 −7,100 lines), since 6.18.y got only the marked fixes. The biggest rewrites are in relocation.c, inode.c, ioctl.c, extent_io.c, raid56.c, block-group.c, volumes.c, disk-io.c, extent-tree.c, tree-log.c, space-info.c and subpage.c.
+`git log --no-merges v6.18..v7.3 -- fs/btrfs` has 855 commits, and `v6.18.71..v7.3.10` still differs in 103 files (+14,200 −7,100 lines), since 6.18.y gets only fixes. The biggest rewrites are in relocation.c, inode.c, ioctl.c, extent_io.c, raid56.c, block-group.c, volumes.c, disk-io.c, extent-tree.c, tree-log.c, space-info.c and subpage.c.
 
 | Area | What is new in 7.3 | Checked by |
 |---|---|---|
@@ -15,7 +15,7 @@ State: 6.18.71 and 7.3.10 (7.3.11 has no btrfs change), Linus's tree of 2026-12-
 | Reflink, defrag, fiemap | Invalidate in place of truncate (882680774933), fiemap restarts | reading, races with readers and mmap |
 | Space, block groups | Per-profile estimate of the space that can be allocated (52fead5eb8a7, 2672a26a7551), new ticket and flush code, reclaim split, trim rework | stress on nearly full filesystems, on equal and uneven devices, with verification |
 | Transactions, mount | `->shutdown`, `->remove_bdev` and the shutdown ioctl (803e115657dd, 304076527c38), writeback of COWed blocks held back (f9a48549a15a), backup roots only for read-only mounts | failing super blocks, rescue mounts, freeze, unplug |
-| Volumes, replace, scrub | Orderly loss of a device, scrub and replace stop for a freeze (c7b478504b2e), RAID5/6 with one data stripe handled as RAID1 (49ba3a3c0d67), raid56.c by physical address | fuzzer with an offline check of every P and Q, replace with failing and unplugged disks |
+| Volumes, replace, scrub | Orderly loss of a device, scrub and replace stop for a freeze (c7b478504b2e), RAID5/6 with one data stripe handled as RAID1/RAID1C3 (49ba3a3c0d67), raid56.c by physical address | fuzzer with an offline check of every P and Q, replace with failing and unplugged disks |
 | Trees, checker | More checks for corrupt items, preallocated extent buffers | images of old mkfs versions going 6.18 → 7.3 → 6.18 |
 | Send, qgroups, ioctls | GET_CSUMS, compat and cleanup work | random snapshot trees sent and compared, one failed allocation at a time |
 | Relocation | Remap tree (experimental) | reading, crash during balance; the remap tree wasn't run |
@@ -24,8 +24,8 @@ State: 6.18.71 and 7.3.10 (7.3.11 has no btrfs change), Linus's tree of 2026-12-
 ## What behaves differently in 7.3
 
 - `usebackuproot` is refused on a read-write mount. Use `ro,rescue=usebackuproot` (ee2851074b4a).
-- A mirrored filesystem that loses a disk goes degraded at once, and new data chunks can be `single` if one device is left. After replacing the disk, run `btrfs balance start -dconvert=raid1,soft -mconvert=raid1,soft` (with your profile).
-- A freeze or suspend cancels a running scrub or device replace; a replace starts again from 0.
+- A mirrored filesystem that loses a disk goes degraded at once, and new data chunks can be `single` if one device is left. After replacing the disk, run `btrfs balance start -dconvert=raid1,soft -mconvert=raid1,soft MOUNTPOINT` (with your profile).
+- A freeze of the filesystem or a suspend cancels a running scrub or device replace. A replace must then be started again, and begins at 0.
 - The v1 space cache is gone (545e560a5b0f). Convert first with one mount with `space_cache=v2`; otherwise the first read-write mount deletes the cache and every later mount scans the extent tree.
 - `check_chunk_block_group_mappings()` looks at all chunks (fc51cba3ebae), and a corrupt root of the free space tree refuses the mount that 6.18 repaired. Run `btrfs check --readonly` before the move.
 - Near ENOSPC, more fsyncs turn into full commits (40f2b11c1b7c).
@@ -34,13 +34,17 @@ State: 6.18.71 and 7.3.10 (7.3.11 has no btrfs change), Linus's tree of 2026-12-
 
 ## Bugs that were found and fixed in this fork
 
-Not in Linus's tree as of 2026-12-25. `git log --grep=SUBJECT` gives the details; each has a test in `btrfs-tests/guest/`, except where marked. "7.3" marks regressions.
+Not in Linus's tree as of 2026-12-25. `git log --grep=SUBJECT` gives the details; each has a test in `btrfs-tests/guest/`, except where marked. "7.3:" marks regressions, whose fixes only a branch for 7.3 has.
 
 Fsync and transactions:
 
 - Log replay deleted committed files or directories after swaps of names, or failed ("check all names of a ref item for conflicting inodes when logging").
 - More ways to lose a file or a name that was committed or fsynced, all much older than 6.18: "don't lose a conflicting inode that moved to a new directory", "don't lose a file that was moved with link and unlink", "don't lose the name of a fsynced file that is replaced", "don't log a new i_size when only logging that an inode exists" (zeros at the end of the file), "don't lose a hard-linked file when a rename replaces a name of it", "don't use the log tree after RENAME_EXCHANGE" (nothing at one of the two paths), "don't lose the whiteout of a rename" (overlayfs shows the lower file again).
-- Logs that no mount could replay, so that the whole filesystem was inaccessible after a power failure until `btrfs rescue zero-log`; all old, and all possible for an ordinary user who may create files and, for the first two, subvolumes: "fix log replay after removing a directory that had a snapshot", "fix log replay failure after removing the stub of a subvolume", "... after a rename from an evicted directory", "don't reuse the index of a dir entry deleted since the commit".
+- An fsync that logs a directory (its own, or that of a file in it) while another task changes the directory: log replay after a power failure deleted a file that nobody had touched, the neighbour of one that was unlinked or replaced ("don't lose an entry when logging a directory races with a delete", only in kernels since 8bb6898da627), or a replaced name was gone, with the old file and the new one ("don't lose a name when its directory is logged during a rename", "don't lose a name that a file from another directory takes"), or a fsynced file was gone after it was renamed over one that was just being logged, or a deleted name came back ("wait for a task that logs an inode when a name of it is removed"; tested with delays in the kernel, no test here).
+- A replaced name was gone if the old file had, or got, another name in the same directory and one in another directory, which was then fsynced ("don't lose a replaced name of a file with other names").
+- A name that was created and removed in one transaction came back after an fsync of its directory, if the file had another name ("don't log a directory entry that has a delayed deletion").
+- If a search failed, an fsync of a directory left out new entries and returned 0 ("don't ignore an error of the search for new directory entries"; argued).
+- Logs that no mount could replay, so that the whole filesystem was inaccessible after a power failure until `btrfs rescue zero-log`; all old, and all possible for an ordinary user who may create files and, for the first two, subvolumes: "fix log replay after removing a directory that had a snapshot", "fix log replay failure after removing the stub of a subvolume", "fix log replay failure after a rename from an evicted directory", "don't reuse the index of a dir entry deleted since the commit".
 - "don't extend an item in a full leaf during log replay": a BUG at every mount until the log is zeroed, which any user can set up with xattrs.
 - "don't persist an i_size past an unwritten block in fallocate" (only since c562ba61fc5e) and "don't persist an i_size past an unwritten block over old prealloc": only without no-holes.
 - Data that was truncated away came back after a power failure once the file grew again ("don't bring truncated data back when a logged file gets a new name").
@@ -52,11 +56,11 @@ Fsync and transactions:
 - 7.3: an fsync of a reflinked file aborted the transaction when metadata was nearly full ("don't abort when splitting a checksum item of a log tree fails").
 - Every writer of a nearly full filesystem hung during a balance, until a commit happened to free space ("run delayed iputs that are added while we wait for them"; tested with a widened window, no test here).
 - An inode was never released, or freed memory was used, when a data write completed late in an unmount: "flush rmw_workers at unmount before stopping the cleaner" (RAID5/6), 6.18: "flush endio_workers at unmount before stopping the cleaner". Both tested with a widened window; no test here.
-- 6.18, from a backport that lacks a companion: "add the missing entry to the table of filesystem state characters".
+- 6.18, from a backport that lacks a companion: "add the missing entry to the table of filesystem state characters" (no test here).
 
 Devices, replace, RAID:
 
-- A replace finished although writes to its target had failed ("don't finish a device replace whose target failed a write"; "wait for writes in flight before finishing a device replace" for those that take long to fail), or although the commit before had failed ("don't finish a device replace if the commit before failed"). The second one lost the whole filesystem if the replaced disk, the only one with the metadata, failed writes: the replace reported success, and no disk could be mounted.
+- A replace finished although writes to its target had failed ("don't finish a device replace whose target failed a write"; "wait for writes in flight before finishing a device replace" for those that take long to fail, no test here), or although the commit before had failed ("don't finish a device replace if the commit before failed"). The second one lost the whole filesystem if the replaced disk, the only one with the metadata, failed writes: the replace reported success, and no disk could be mounted.
 - A replace that was interrupted by an unmount or a crash and resumed at the next mount left out the rest of the block group ("scrub: copy a block group again if its replace was interrupted"), or much more if another device was being scrubbed ("scrub: only let a device replace move its own cursor").
 - After a cancel or an error, or a power failure at the end of a replace, only a degraded mount was possible, or none if there is only one device ("commit the state of a device replace that was cancelled or failed", "wipe the source of a device replace after the commit").
 - If a commit failed during a replace on a zoned filesystem, the replace hung for ever, and so did the unmount ("scrub: let another task commit during a device replace").
@@ -65,9 +69,9 @@ Devices, replace, RAID:
 - A replace waited for I/O that waited for the replace ("don't let IO wait for a device replace that waits for it"). `btrfs device remove` didn't wait for I/O at all, and a slow read of the disk that failed later, or an fstrim at the same time, used the freed device ("wait for IO in flight before freeing a removed device").
 - `btrfs device add` to a full filesystem could abort the transaction, because another task used the new device before its item existed ("insert the item of a new device before using the device").
 - RAID5/6 wrote wrong parity after a chunk was removed and a new one got its address ("raid56: drop the cached stripes of a chunk that is removed"). A scrub finds that only after a remount.
-- A failed `btrfs device add` to a seed filesystem left chunk maps that point to freed memory ("drop the chunk maps of a device that couldn't be added"), and an error after the commit undid in memory what was on disk ("don't undo a sprout that was committed").
+- A failed `btrfs device add` to a seed filesystem left chunk maps that point to freed memory ("drop the chunk maps of a device that couldn't be added"), and an error after the commit undid in memory what was on disk ("don't undo a sprout that was committed"; no test here).
 - The target of a replace that was unplugged took the place of the source ("don't finish a device replace whose target was removed"), and a freeze made a filesystem that had lost a disk read-only ("don't check the super blocks of missing devices at thaw time"; in 6.18 "... of lost disks ...").
-- 7.3, all in what follows the loss of a device: "write dirty data back before a device that is needed goes away" (an orderly unplug of a single-disk filesystem lost everything since the last commit), "take chunk_mutex to take a removed device off the alloc_list", "don't count a removed device twice in rw_devices" (new chunks became `single`), "find a removed device by its block device".
+- 7.3, all in what follows the loss of a device: "write dirty data back before a device that is needed goes away" (an orderly unplug of a single-disk filesystem lost everything since the last commit), "take chunk_mutex to take a removed device off the alloc_list", "don't count a removed device twice in rw_devices" (new chunks became `single`), "find a removed device by its block device" (no test here).
 - "don't warn if a resumed device replace fails": no bug, only a stack trace.
 - 7.3: after a crash during a replace, a read-only mount and its unmount left both disks marked as frozen, so that nothing could mount them until a reboot ("don't suspend a device replace that isn't running").
 - 7.3: "update the name of a scanned device if the old one is stale" (a multi-device filesystem on renamed dm devices didn't mount).
@@ -76,7 +80,8 @@ Devices, replace, RAID:
 - RAID5/6: use after free of a cached stripe under memory pressure or many writes ("raid56: keep a reference on the rbio that a new one takes over"; tested with a widened window, no test here).
 - RAID5/6: one sector that couldn't be repaired ended the scrub of a device, and made it impossible to replace ("scrub: go on after an unrepairable sector in a RAID56 full stripe"). A scrub repaired bad data without reporting it ("scrub: leave data stripe repairs to their own device's scrub"), wrote parity although it was read-only ("scrub: don't write P/Q in a read-only scrub"), and named the wrong disk in its messages ("scrub: print the right device and address for RAID56").
 - RAID5/6 metadata: writes hung for ever when checksum tree blocks had to be rebuilt, for example with a missing disk ("raid56: rebuild tree blocks in a workqueue of their own").
-- RAID5/6, argued: "raid56: don't rebuild from too few sectors during a replace", 7.3: "scrub: don't skip the last P/Q stripe when resuming a scrub". Zoned, argued: "scrub: unfreeze the block group if finishing its writes fails".
+- RAID5/6: during a replace, a write that failed on two disks was reported as a success ("raid56: don't rebuild from too few sectors during a replace"). 7.3: a scrub that was cancelled and resumed could skip a P or Q stripe ("scrub: don't skip the last P/Q stripe when resuming a scrub").
+- A block group stayed frozen, so that its space was never trimmed after its removal: "scrub: unfreeze the block group if finishing its writes fails" (argued, no test here).
 - All profiles: scrub reported errors that didn't exist, in free space next to a bad sector ("scrub: don't count errors in sectors without an extent"), and in data that was overwritten while scrub waited for a commit ("scrub: finish the queued stripes before pausing for a commit").
 - Zoned: "use the free space left after a failed zone finish" (a write sleeps for ever although there is space), "free the dummy checksums of a split off ordered extent" (with nodatasum, good data got garbage as checksums), "don't resume a device replace" (a replace that was resumed after a mount skipped all block groups that weren't copied yet, and finished; now it stays suspended and must be cancelled and started again).
 
@@ -94,15 +99,17 @@ Send, qgroups, ioctls:
 - "allow send and read-only scrub on a rescue mount".
 - An unmount could wait for up to 30 seconds (the commit interval) for nothing: "don't miss the wakeup of the cleaner at unmount". Tested with a widened window; no test here.
 
-The other btrfs commits on the branches are upstream fixes that hadn't reached the release; each says in its `[ prime: ... ]` note why it was taken. Three of them are for a use after free when scrub or RAID5/6 I/O completes (3414d910c42d, 65746d791166, 47e9ac2ba2aa); it needs a window that was widened to test them. These came from btrfs's `for-next` before they were in Linus's tree, so they have no `commit ... upstream.` line; look for the merged versions by subject at the next move of the branch:
+The other btrfs commits on the branches are upstream fixes that hadn't reached the release; each says in its `[ prime: ... ]` note why it was taken. Three of them are for a use after free when scrub or RAID5/6 I/O completes (3414d910c42d, 65746d791166, 47e9ac2ba2aa), which was tested with a widened window.
+
+The following came from btrfs's `for-next` before they were in Linus's tree, so they have no `commit ... upstream.` line; look for the merged versions by subject when the branch moves:
 
 - "scrub: do not mix up missing devices during replace" (RAID6 with two missing disks: the first replace writes wrong data to files without checksums), "raid56: do not repair data reads in rmw_workers" (reads hang), "raid56: only rebuild the vertical stripes covered by the read" (one unreadable sector made 64K of a degraded RAID5 unreadable).
-- "force full fsync when prealloc replace fails midway", "fix double free of reserved extent when prealloc replace fails midway", "set BTRFS_INODE_PREALLOC flag with the inserted prealloc extent": a `fallocate()` over a fragmented file that ran out of metadata space gave the same disk space to two files.
+- For a `fallocate()` over a fragmented file that runs out of metadata space midway: "fix double free of reserved extent when prealloc replace fails midway" (the same disk space was given to two files), "force full fsync when prealloc replace fails midway" (a later fsync logged nothing for that part), "set BTRFS_INODE_PREALLOC flag with the inserted prealloc extent" (the file had preallocated extents without the flag that says so).
 - 7.3: "don't use an optimal I/O size below 64K as the writeback bio size" (slow writeback with `sync_file_range()`).
 
 ## Patches on the list that overlap with this fork's
 
-Posted to linux-btrfs in the week before 2026-12-25, not merged then. Once upstream has one, drop ours in favour of it, after comparing what each covers. The message IDs are in the `[ prime: ... ]` notes.
+Posted to linux-btrfs in the week before 2026-12-25, not merged then. Once upstream has one, drop ours in favour of it, after comparing what each covers. The `[ prime: ... ]` notes have the message IDs, at least one for each series.
 
 | Upstream's | This fork's |
 |---|---|
@@ -128,6 +135,7 @@ Ordinary filesystems:
 - `btrfs_unlink_inode()` can fail halfway without an abort; `nocow_one_range()`, `submit_one_async_extent()` and `btrfs_swap_activate()` leak reservations or a count. Only after a failed allocation.
 - Full quotas can show wrong numbers after snapshots, deletion and balance, without being marked inconsistent. Both; seen in stress, not examined.
 - 7.3: GET_CSUMS looks checksums up after it dropped the locks, so they can belong to a reused address. Tested.
+- 7.3 with CONFIG_BTRFS_DEBUG: an unmount can warn "unable to release extent buffer" with the writeback flag (0x10) set, seen once in tens of thousands of unmounts. Harmless: `end_bbio_meta_write()` clears the mark that the commit waits for just before the flag, and the last `iput()` of the btree inode releases the buffer.
 - `btrfs_next_old_leaf()` leaks an extent buffer when a nowait lock fails (buffered nowait write over a quota limit). Tested with a widened window.
 - `balance_level()` releases a block twice after a failed allocation in a transaction that aborts. Argued.
 - Converting the metadata profile (`btrfs balance -mconvert=...`) when the devices have room for one metadata chunk and nothing else aborts the transaction, again at each mount, because no system chunk of the new profile fits any more. The way out: mount with `skip_balance`, then `btrfs balance cancel`. Tested.
@@ -143,15 +151,15 @@ Ordinary filesystems:
 - A sprout whose system chunks couldn't be moved off the seed can't be mounted, as the super block doesn't list the new system chunks, and the "btrfs balance" that the message advises can't run on a filesystem that is read-only. Tested.
 - An fsync of a directory leaves out new files in a new subdirectory if a file there was fsynced before in the same transaction (POSIX doesn't promise them). Tested.
 - `dev_replace->replace_task` isn't cleared if a replace fails, so a later task with the same address could skip a lock. One line, but no way to hit it was found.
-- 7.3: a freeze or suspend cancels a replace, which then starts again from 0 (c7b478504b2e, on purpose).
+- 7.3: a freeze or suspend cancels a replace, which must be started again from 0 (c7b478504b2e, on purpose).
 - RAID5/6 metadata: a write next to a silently corrupt tree block makes the damage permanent, because an RMW verifies only data. Seen by the fuzzer. The same holds for a hole of a data stripe that is rebuilt while another sector of its column without a checksum is corrupt.
 - RAID5/6: a write fails with EIO because of a column that it doesn't change, or (RAID6) if a data sector and P of a column are corrupt, although Q could rebuild it. Argued.
 - Fsync log, tested, no data is lost: an unlinked name comes back if its directory was fsynced earlier in the transaction, and the file, which has another name, after the unlink; `mv a b/c; fsync b` can leave both names; a deleted file can come back after another file took its name; and after `echo old > d/a; fsync d/a d; echo new > d/t; mv d/t d/a; fsync other`, `d/a` is empty (the rename logs the name of a file whose data was never fsynced).
 - 7.3: the compression property of a few percent of the files isn't used after their inodes were evicted (c0e59d6a4a35 in `for-next`).
 - RAID5/6 with `space_cache=v1` and a missing disk: writes can still hang as before "raid56: rebuild tree blocks in a workqueue of their own", because the free space cache is data. Argued.
-- A RAID5/6 replace copies all allocated block groups, not only used space, so run a balance first if much of it is empty.
+- A RAID5/6 replace copies all allocated block groups, not only used space, so if much of it is empty, run a balance first, but only while all disks are good: a failing or missing disk must be replaced first.
 
-Corrupt filesystems: 6.18 searches for ever if a cached block has the wrong generation (f04c6475c2db and 908ab5634751 fix it); a damaged leaf of the free space tree refuses the mount in 7.3 (repair: `btrfs check --repair`).
+Corrupt filesystems: 6.18 searches for ever if a cached block has the wrong generation (f04c6475c2db and 908ab5634751 fix it); a damaged leaf of the free space tree refuses the mount in 7.3. `btrfs check --repair` repairs that. `btrfs rescue clear-space-cache v2` doesn't: on a filesystem with a block group tree (mkfs's default), it succeeds, but then neither kernel mounts the filesystem. Tested.
 
 Zoned: a device without a reported limit and with 32 zones or fewer hangs at the first data write (21a3533b99b8); `btrfs_reset_unused_block_groups()` can corrupt the `unused_bgs` list, resets a zone of a missing device through a NULL bdev, and doesn't reset the zone on the target of a running replace, whose later writes there then fail (all by reading); fsync can deadlock with a commit in `check_bg_is_active()`; sub-groups stay full (`btrfs_clear_space_info_full()`); a replace leaves each DUP block group read-only until the next mount (`scrub_enumerate_chunks()` counts it twice and releases it once); a filesystem whose metadata zones are all used up aborts a commit with ENOSPC; at the limit of active zones, a commit after a mount aborts with "error while writing out transaction: -EAGAIN" when the first new system or metadata block group needs a zone (7.3: seen in about one of eight replaces on a device with 96 zones, 16 of them conventional, whose limit is then assumed to be 24; "Btrfs devices, RAID, scrub and bios.md" says why; 62217e5ea876, in Linus's tree since 7.5's merge window, is for the same abort, but another cause; without 4f07b5c0da3e, the same moment is a deadlock of the commit with itself). 6.18 lacks ecc05eda9a34, 3cbcc099b4d4, 7636e0b45c1d and 258e46a6385c.
 

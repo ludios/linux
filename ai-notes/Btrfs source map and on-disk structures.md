@@ -36,7 +36,7 @@ The .c files are the same in both versions, but for two new selftests in 7.3. Bu
 - `btrfs_inode` embeds the VFS inode. `root->inodes` maps inode numbers to inodes without a reference, so `igrab()` before use. Inode numbers repeat between subvolumes, so identify a file by (root, ino).
 - `extent_buffer`: one tree block in memory, on folios of the btree inode, indexed by `fs_info->buffer_tree`. References and freeing: "Btrfs trees, paths and extent buffers.md".
 - `btrfs_transaction` starts with two references: the first handle's, and one until the commit is done. Every `btrfs_trans_handle` holds one. To use `fs_info->running_transaction` without a handle, take a reference under `trans_lock`.
-- `btrfs_block_group`: one reference for the rbtree, one for each list that it is on, one for each `btrfs_lookup_block_group()`. The list head `bg_list` serves several lists, one at a time. These rules, and those of the counters in `btrfs_space_info` (one per type of block group), are in "Btrfs space, block groups and delayed refs.md".
+- `btrfs_block_group`: one reference for the rbtree, one for each list that it is on (but none for the list of its `btrfs_space_info`), one for each `btrfs_lookup_block_group()`. The list head `bg_list` serves several lists, one at a time. These rules, and those of the counters in `btrfs_space_info` (one per type of block group), are in "Btrfs space, block groups and delayed refs.md".
 - `btrfs_chunk_map`: a chunk's stripes, in `fs_info->mapping_tree`. The tree holds one reference, and `btrfs_get_chunk_map()` returns another.
 - `extent_map`: cached translation of a file range. The inode's tree holds one reference, a lookup returns another. `disk_bytenr` can be `EXTENT_MAP_HOLE` or `EXTENT_MAP_INLINE`, so check before doing arithmetic. Adjacent maps get merged (`EXTENT_FLAG_MERGED`), and then match no file extent item: don't derive a backref or an extent's size from one.
 - `btrfs_ordered_extent`: data being written, from allocation until its file extent item is in the tree. It pins the inode with `igrab()`, and drops it through a delayed iput. One reference for the inode's rbtree, one for the creator, and one for the completion work, taken when the last byte is written; `btrfs_finish_one_ordered()` drops the first and the last of these.
@@ -63,13 +63,13 @@ The .c files are the same in both versions, but for two new selftests in 7.3. Bu
 | incompat | no mount | MIXED_BACKREF, DEFAULT_SUBVOL, MIXED_GROUPS, COMPRESS_LZO, COMPRESS_ZSTD, BIG_METADATA, EXTENDED_IREF, RAID56, SKINNY_METADATA, NO_HOLES, METADATA_UUID, RAID1C34, ZONED, SIMPLE_QUOTA; experimental: EXTENT_TREE_V2, RAID_STRIPE_TREE, 7.3: REMAP_TREE |
 
 - A new on-disk item or field needs a bit whose "unknown" behaviour is safe: compat_ro if an old kernel may read but not write, incompat if it would misread.
-- FREE_SPACE_TREE_VALID clear means that the free space tree can't be trusted; a writable mount rebuilds it. BLOCK_GROUP_TREE needs it, and NO_HOLES. REMAP_TREE needs all three, and excludes mixed groups, zoned, and block size above page size.
-- `CONFIG_BTRFS_EXPERIMENTAL` also covers things without a bit. Both: block size above page size, asynchronous checksums, extra read policies, send protocol 3. 6.18 only: large data folios, a warning for the COW fixup. 7.3 only: 2 MiB folios. 7.3 has a shutdown ioctl (6b1ac78dd0f29), which isn't experimental.
+- FREE_SPACE_TREE_VALID clear means that the free space tree can't be trusted; a writable mount rebuilds it. BLOCK_GROUP_TREE needs it, and NO_HOLES: with that feature, a super block without FREE_SPACE_TREE_VALID is refused at mount, before any rebuild. REMAP_TREE needs all three, and excludes mixed groups, zoned, and block size above page size.
+- `CONFIG_BTRFS_EXPERIMENTAL` also covers things without a bit. Both: block size above page size, asynchronous checksums, extra read policies, send protocol 3. 6.18 only: large data folios, and an error in place of the COW fixup. 7.3 only: 2 MiB folios. 7.3 has a shutdown ioctl (6b1ac78dd0f29), which isn't experimental.
 
 ## Block sizes
 
 - `sectorsize` is the unit of data allocation, checksums and file extents; `nodesize` (`sectorsize` to 64K) is that of tree blocks. In mixed groups they must be equal.
-- 6.18 supports 4K and PAGE_SIZE (experimental: all from 4K to 64K; 2K in debug builds). 7.3 supports every power of two from 4K to PAGE_SIZE (097cdc84620e), and with experimental, transparent huge pages and no HIGHMEM, up to 64K.
+- 6.18 supports 4K and PAGE_SIZE, and all from 4K to 64K with experimental and no HIGHMEM. 7.3 supports every power of two from 4K to PAGE_SIZE (097cdc84620e), and up to 64K with experimental, transparent huge pages and no HIGHMEM. CONFIG_BTRFS_DEBUG adds 2K.
 - A folio can hold many blocks, and with block size above page size a block spans several pages. So neither `PAGE_SIZE` nor `folio_size()` is a block size: use the `btrfs_folio_*()` helpers for state, and never `folio_mark_dirty()` alone on data folios.
 
 ## Trees
@@ -157,7 +157,7 @@ Points that aren't visible in a single function:
 
 ## What the checksums cover
 
-- Tree blocks: everything after the checksum field, verified on every read from disk. Data: one checksum per block of on-disk bytes, in the checksum tree, unless the inode has NODATASUM. A missing item for data that should have one reads as an I/O error. A v1 space cache file has checksums of its own.
+- Tree blocks: everything after the checksum field, verified on every read from disk (`rescue=ignoremetacsums` accepts a mismatch). Data: one checksum per block of on-disk bytes, in the checksum tree, unless the inode has NODATASUM. A missing item for data that should have one reads as an I/O error. A v1 space cache file has checksums of its own.
 
 ## Remap tree (7.3, experimental)
 

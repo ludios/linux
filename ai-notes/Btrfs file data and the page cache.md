@@ -1,6 +1,6 @@
 How file data moves between user buffers, the page cache, ordered extents and disk in btrfs, and who must undo what when a step fails; read it before touching inode.c, file.c, extent_io.c, subpage.c, compression.c, ordered-data.c, extent_map.c, direct-io.c, reflink.c, defrag.c or bio.c.
 
-"Block" below means `fs_info->sectorsize`, "OE" an ordered extent, "em" an extent map. Range ends are inclusive in the extent-io tree, `btrfs_run_delalloc_range()`, `btrfs_replace_file_extents()` and `btrfs_drop_extent_map_range()`, and exclusive in `btrfs_drop_extents()` and in all length arguments.
+"Block" below means `fs_info->sectorsize`, "OE" an ordered extent, "em" an extent map. Range ends are inclusive in the extent-io tree, `btrfs_run_delalloc_range()`, `btrfs_replace_file_extents()` and `btrfs_drop_extent_map_range()`, and exclusive in `btrfs_drop_extents()`.
 
 ## The state of one dirty block
 
@@ -32,7 +32,7 @@ Between the write and the commit, five places describe a block and must agree: t
 - `reserve_space()`: if data space or quota is missing, `btrfs_check_nocow_lock()` may allow a write with only metadata reserved, marked `EXTENT_NORESERVE`. It holds the write side of `root->snapshot_lock`: call `btrfs_check_nocow_unlock()` after the delalloc bits are set, and on every other exit.
 - A nowait write gets -EAGAIN unless the inode has NODATACOW or PREALLOC (`btrfs_write_check()`). A buffered one makes the NOCOW check only if data space or quota is missing, a direct one always. `copy_one_range()` calls `prepare_one_folio()` without nowait in both versions, so it can block (fixed upstream by 31ac0b8de66b).
 - `btrfs_page_mkwrite()` has the same steps for a whole folio, under `sb_start_pagefault()` and shared `i_mmap_lock`. It waits for writeback under the folio lock, dirties only the blocks up to EOF, gives back the reservation for the others, and zeroes them. Without the inode lock it must check mapping and `i_size` after locking the folio.
-- It must prepare every block of the folio up to EOF, not only the page that faulted: `finish_fault()` in mm/memory.c maps the whole folio writable (19773df031bcc), so nothing would tell btrfs of writes to the other pages. The price in 7.3, whose data folios are large: one write uses up the preallocated space of the whole folio. With `fallocate()`, a full filesystem and writeback in between, later writes to other pages of the folio get SIGBUS, which can't happen in 6.18 (unfixed upstream as of 2026-12-25; a fix needs a change in mm as well).
+- It must prepare every block of the folio up to EOF, not only the page that faulted: `finish_fault()` in mm/memory.c can map the whole folio writable (19773df031bcc), so nothing would tell btrfs of writes to the other pages. The price in 7.3, whose data folios are large: one write uses up the preallocated space of the whole folio. With `fallocate()`, a full filesystem and writeback in between, later writes to other pages of the folio get SIGBUS, which can't happen in 6.18 (unfixed upstream as of 2026-12-25; a fix needs a change in mm as well).
 - `btrfs_truncate_block()`, `defrag_one_range()` and `copy_inline_to_page()` (reflink) repeat the pattern. A fix to one of these five functions often applies to the others.
 
 ## Folio state
@@ -151,12 +151,12 @@ An OE is the promise that a range's new file extent will be inserted after its d
 
 ## Direct I/O
 
-- Writes take the inode lock shared only if they stay within `i_size`, aren't dsync, need no privilege removal and the inode isn't `BTRFS_INODE_REFLINK_SRC`. Each condition must be checked again with the lock held.
+- Writes take the inode lock shared only if they stay within `i_size`, aren't dsync, need no privilege removal and the inode isn't `BTRFS_INODE_REFLINK_SRC`. The first three are read before the lock is taken, and all must be checked with it held.
 - `lock_extent_direct()` takes `EXTENT_DIO_LOCKED` and then `EXTENT_LOCKED`. The second is dropped at the end of `btrfs_dio_iomap_begin()`. Reads keep the first until end I/O; writes are protected by their OE. Whoever ends a read short must unlock the part that wasn't submitted (`btrfs_dio_iomap_end()`). `try_release_extent_state()` wrongly clears `EXTENT_DIO_LOCKED` of others (fixed by 2095bed19b78, in neither release, but in this fork).
 - -ENOTBLK means "use buffered I/O": compressed or inline extents, page cache that can't be invalidated, or a read that meets a buffered OE. With `IOCB_NOWAIT` it must become -EAGAIN.
 - The user buffer can be a mapping of the same file. Faulting it in while an OE is unsubmitted deadlocks, so `nofault` is set, and the caller faults pages in and retries; without progress it goes to buffered I/O.
 - `btrfs_direct_write()` calls `iomap_dio_complete()` with `current->journal_info = BTRFS_TRANS_DIO_WRITE_STUB`, so that `btrfs_sync_file()` doesn't take the inode lock again. Any code reached from there that reads `journal_info` as a handle must know the stub.
-- Each bio gets its own OE (`btrfs_extract_ordered_extent()`). After a short write, the OE that remains covers exactly what wasn't submitted; it is truncated to 0 and finished without error, and `i_size` goes back. But if a later `btrfs_dio_iomap_begin()` of the same call fails, the call returns the error although the first part was written and `i_size` has grown, so a caller that retries an append writes it twice (unfixed upstream as of 2026-12-25).
+- Each bio gets its own OE (`btrfs_extract_ordered_extent()`). After a short write, the OE that remains covers exactly what wasn't submitted; it is truncated to 0 and finished without error, and `i_size` goes back. But if a later `btrfs_dio_iomap_begin()` of the same call fails, the call returns the error although the first part was written and `i_size` has grown, so a caller that retries an append writes it twice (unfixed upstream as of 2026-12-25; in this fork, iomap returns the short count).
 - User memory can change during I/O. For inodes with checksums and for data profiles other than single and RAID0, 6.18 uses buffered I/O, and 7.3 copies through `IOMAP_DIO_BOUNCE` (e9b7b9d9e78e), where NOWAIT gives -EAGAIN.
 - 7.3 trusts iomap's `written` instead of counting submitted bytes (9366afd43023), and faults in and retries also after a write that returned 0 (acf9ed3a6c00).
 
@@ -178,7 +178,7 @@ Three functions with similar names:
 | `btrfs_replace_file_extents()` | the same over several transactions, with holes or the new extent inserted, `i_blocks` updated, ems dropped | hold the range lock; end `*trans_out` on success |
 | `btrfs_drop_extent_map_range()` | only the em cache, splitting at the edges | know that the items are changed separately |
 
-- Truncate differs: `btrfs_setsize()` holds only the inode lock, sets the new `i_size` and truncates the page cache first (`btrfs_page_mkwrite()` checks `i_size` under the folio lock), calls `inode_dio_wait()`, and then `btrfs_truncate()` waits for OEs and drops items. `disk_i_size` follows the items that were really dropped; on failure `i_size` goes back to it.
+- Truncate differs: `btrfs_setsize()` holds only the inode lock, sets the new `i_size` and truncates the page cache first (`btrfs_page_mkwrite()` checks `i_size` under the folio lock), calls `inode_dio_wait()`, and then `btrfs_truncate()` waits for OEs and drops items. `disk_i_size` follows the items that were really dropped; on failure `i_size` goes back to it, unless the file is unlinked.
 - Growing the file (`btrfs_cont_expand()`) must zero the tail of the old last block and, without NO_HOLES, insert hole items.
 - `btrfs_prealloc_file_range()` uses up or frees the data reservation in all cases, also on error; the caller frees only what it didn't pass.
 - `btrfs_replace_file_extents()` works in several transactions if the range is fragmented, and can fail (ENOSPC) after the first one has put the new extent into the tree. From then on (`extent_info->insertions > 0`), the extent and its qgroup reservation belong to a delayed ref, and freeing them gives the space to a second file. Both releases do that; fixed in `for-next` by fcbe85e9bae6, and in this fork.
@@ -189,4 +189,3 @@ Three functions with similar names:
 - `btrfs_encoded_read()` returning -EIOCBQUEUED means that the inode lock and the extent range are still **held**. The ioctl or the io_uring completion reads the data and unlocks. Every error path after it must do both.
 - `btrfs_do_encoded_write()` doesn't validate the compressed stream; bad data gives an error on read. LZO data must have the filesystem's block size. Data space and checksum metadata are reserved for `disk_num_bytes`, qgroups for `num_bytes`, so completion must look at `BTRFS_ORDERED_ENCODED`. No folios are under writeback (`cb->writeback` false), so only the OE shows the I/O.
 - fsverity: Merkle tree blocks are cached in the inode's mapping from the first 64K boundary past `i_size`, without btrfs private data, so code that walks the mapping must expect these folios. The items are written over several transactions under an orphan item; `BTRFS_INODE_RO_VERITY` and `S_VERITY` are set last. Direct reads fall back to buffered.
-
