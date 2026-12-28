@@ -74,10 +74,13 @@ stable-queue.git, which it fetches) did last with it after the release it compar
 `[released in 6.18.N]`, `[reverted in 6.18.N]`, `[queued]` or `[revert queued]`. A marked
 fix still counts as missing: the queue can still drop a patch, and a newer release helps
 only once the fork has moved to it. A revert that names only its stable commit gets no
-mark. The script marks only the fixes it lists, so also skim the stable-only fixes in
-`git -C ~/cloned/stable-queue show origin/master:queue-6.18/series` (the script's fetch
-makes `origin/master`; right after a release there is no such file, and the script warns
-that it is missing). If the clone is
+mark. The script marks only the fixes it lists, so also judge every patch that is new or
+changed in the queue. nixpkgs's prime-security-sweep skill names the last stable-queue
+commit whose queue was judged; `git -C ~/cloned/stable-queue diff --stat <that commit>
+origin/master -- queue-6.18/` lists what changed since (the script's fetch makes
+`origin/master`; right after a release there is no `queue-6.18/`, and the script warns
+that `series` is missing: then read what is new in `releases/6.18.N/`). Afterwards, put
+the new commit there. If the clone is
 missing or its fetch fails, the script warns on stderr, and the marks are missing or
 come from the last fetch that worked; create the clone with:
 
@@ -238,7 +241,8 @@ rev until the user pushes the fork, so the report gives the user the push comman
 form in AGENTS.md).
 
 Report: lead with what was taken (commit, what it fixes, who reaches it, how it was
-verified), then what needs a decision, then skipped candidates with one-line reasons,
+verified), then what needs a decision, then skipped candidates with one-line reasons
+(patches of the queue in groups, if need be),
 then the cifs data-loss fixes that stable-queue lacks, and carried fixes to drop later.
 
 ## Standing decisions and deployment facts
