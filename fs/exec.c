@@ -878,8 +878,16 @@ static int exec_mmap(struct mm_struct *mm)
 	local_irq_disable();
 	active_mm = tsk->active_mm;
 	tsk->active_mm = mm;
+	/*
+	 * A task that changes tsk's CPU affinity reads tsk->mm and updates the
+	 * allowed CPUs of that mm under tsk->pi_lock. Take the lock, so that
+	 * nobody still does this to old_mm when it is released below, or to mm
+	 * while mm_init_cid() sets it up.
+	 */
+	raw_spin_lock(&tsk->pi_lock);
 	tsk->mm = mm;
 	mm_init_cid(mm, tsk);
+	raw_spin_unlock(&tsk->pi_lock);
 	/*
 	 * This prevents preemption while active_mm is being loaded and
 	 * it and mm are being updated, which could cause problems for
