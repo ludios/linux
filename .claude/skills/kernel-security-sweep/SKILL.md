@@ -123,6 +123,13 @@ Take only what is all of:
 
 Read the FAIL entries too: one can fail only on context (mainline's `skb_valid_dst()`
 where 6.18 says `skb_dst()`).
+The message of a fix in Linus's tree describes that tree. When it says that the bug needs
+some configuration, or that another commit already closes it, check that in 6.18's code,
+which can do the same steps in another order. 4c08ec641272's message says that its use
+after free needs `CONFIG_FUTEX=n`, because `futex_exec_done()` makes execve() wait before
+it frees the old mm. 6.18.y frees the old mm before that call, so it has the bug with
+`CONFIG_FUTEX=y` too (the fork fixes it in "exec: hold pi_lock while switching to the new
+mm").
 A missed or late TLB flush counts when something relies on the stale entries being gone
 before the flush that does come: the page, or a page-table page, is freed or goes to
 another owner; the page becomes shared with another owner (fork's copy-on-write, a KSM
