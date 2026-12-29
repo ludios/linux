@@ -297,7 +297,7 @@ int espintcp_push_skb(struct sock *sk, struct sk_buff *skb)
 
 	espintcp_push_msgs(sk, 0);
 
-	if (emsg->len) {
+	if (emsg->len || ctx->tx_running) {
 		kfree_skb(skb);
 		return -ENOBUFS;
 	}
@@ -342,10 +342,15 @@ static int espintcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 			err = -ENOBUFS;
 		goto unlock;
 	}
-	if (emsg->len) {
+	if (emsg->len || ctx->tx_running) {
 		err = -ENOBUFS;
 		goto unlock;
 	}
+
+	/* sk_stream_wait_memory() drops the socket lock, and emsg->len is not
+	 * set yet: keep other senders away from ctx->partial.
+	 */
+	ctx->tx_running = 1;
 
 	sk_msg_init(&emsg->skmsg);
 	while (1) {
@@ -380,6 +385,7 @@ static int espintcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 
 	tcp_rate_check_app_limited(sk);
 
+	ctx->tx_running = 0;
 	err = espintcp_push_msgs(sk, msg->msg_flags & MSG_DONTWAIT);
 	/* this message could be partially sent, keep it */
 
@@ -390,6 +396,7 @@ static int espintcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 fail:
 	sk_msg_free(sk, &emsg->skmsg);
 	memset(emsg, 0, sizeof(*emsg));
+	ctx->tx_running = 0;
 unlock:
 	release_sock(sk);
 	return err;
