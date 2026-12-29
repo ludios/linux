@@ -86,6 +86,8 @@
 #include <linux/tcp.h>
 #include <net/psp.h>
 
+#include "../core/sock_destructor.h"
+
 static int
 ip_fragment(struct net *net, struct sock *sk, struct sk_buff *skb,
 	    unsigned int mtu,
@@ -826,6 +828,10 @@ int ip_do_fragment(struct net *net, struct sock *sk, struct sk_buff *skb,
 	if (skb_has_frag_list(skb)) {
 		struct sk_buff *frag, *frag2;
 		unsigned int first_len = skb_pagelen(skb);
+
+		/* sock_wfree() below needs a truesize that is charged to sk */
+		if (skb->sk && !is_skb_wmem(skb))
+			goto slow_path;
 
 		if (first_len - hlen > mtu ||
 		    ((first_len - hlen) & 7) ||
