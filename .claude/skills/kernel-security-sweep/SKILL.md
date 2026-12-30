@@ -1,10 +1,11 @@
 ---
 name: kernel-security-sweep
 description: >-
-  Find, triage, verify and take the fixes from Linus's tree that this fork's 6.18.y base still
-  lacks: security fixes, and cifs data-loss fixes. Use when the user asks things like "any
-  kernel fixes we need?" or "sweep the kernel", after `prime` has moved to a newer 6.18.y
-  release, and when nixpkgs's prime-security-sweep skill sends you here for the kernel.
+  Find, triage, verify and take the fixes from Linus's tree (and networking fixes that are on
+  their way there) that this fork's 6.18.y base still lacks: security fixes, and cifs
+  data-loss fixes. Use when the user asks things like "any kernel fixes we need?" or "sweep
+  the kernel", after `prime` has moved to a newer 6.18.y release, and when nixpkgs's
+  prime-security-sweep skill sends you here for the kernel.
 ---
 
 # Kernel security sweep for `prime`
@@ -67,7 +68,7 @@ master and lists the fixes since the second-newest release that look like securi
 `prime`'s tree. The fixes that `prime` carries come first, as CARRIED lines, one for
 each upstream sha that a commit names: a line whose subject is `(not in this repository)`
 is usually the other copy of a drm fix, which the commit's `(cherry picked from commit
-<sha>)` line names.
+<sha>)` line names, or a fix from net.git in a checkout that hasn't fetched net.git.
 
 It also marks each listed fix with what `~/cloned/stable-queue` (a bare clone of
 stable-queue.git, which it fetches) did last with it after the release it compares with:
@@ -88,17 +89,57 @@ come from the last fetch that worked; create the clone with:
 git clone --bare https://git.kernel.org/pub/scm/linux/kernel/git/stable/stable-queue.git ~/cloned/stable-queue
 ```
 
+The script takes its candidates only from Linus's tree, which gets the networking fixes
+from net.git about once a week, and a networking bug can be public before that. So also
+read what net.git has beyond Linus's tree:
+
+```sh
+git fetch https://git.kernel.org/pub/scm/linux/kernel/git/netdev/net.git main &&
+  git rev-parse FETCH_HEAD &&
+  git log --no-merges --abbrev=12 --format='%h %an %s' linus/master..FETCH_HEAD
+```
+
+nixpkgs's prime-security-sweep skill names the last commit of net.git that was read;
+afterwards, put the new one there. The fixes that Linus has pulled since then are not in
+this list: read those merges (`git log --merges --grep=netdev/net linus/master`), as the
+script's patterns miss some of their fixes. Judge each fix by section 3, and make the
+script's checks by hand: whether it applies (`git show <sha> | git apply --check`), whether
+6.18 has the commit that its `Fixes:` line names, and whether net.git has a follow-up or a
+revert (`git log --grep=<its first 12 digits> linus/master..FETCH_HEAD`).
+
+When one of these fixes, or a disclosure, is about a kind of bug that can be in several
+places, look for related patches on the netdev list, by words of the subject and by the
+fix's author. `q=` searches only subjects:
+
+```sh
+curl -sSf -G -d project=netdevbpf -d order=-date -d per_page=100 \
+  --data-urlencode 'q=WORDS' https://patchwork.kernel.org/api/1.3/patches/ |
+  jq -r '.[] | [.date, .state, .submitter.name, .name, .web_url] | @tsv'
+```
+
+For an author, use `--data-urlencode 'submitter=EMAIL'` instead of the `q=` part. A full
+page of 100 has a next one (`-d page=2`). Patchwork's API answers a browser's user agent
+with an HTML page. The `Message-ID` at the end of a patch's `web_url` gives its thread:
+`curl -A curl https://lore.kernel.org/netdev/<Message-ID>/T/` (lore refuses curl's default
+user agent).
+
+A patch that is only posted can be wrong, and can change before it is merged. So take one
+only if the user agrees. Before asking, fetch net.git again to see that it still isn't
+merged, read its thread, and tell the user what the replies say. AGENTS.md ("This fork")
+says how to mark the two kinds of commits.
+
 The script reads the carried fixes from the `commit <sha> upstream.` lines between the
 fork's base tag and `prime`, so a fix shows as CARRIED once it is committed. The user's
-own patches don't have such a line, so the script doesn't know them: before taking a
-candidate, search the fork's commits for its subject and its sha (`git log --grep`, from
-the base tag to `prime`). With `--release v6.18.N` (a newer release, for moving the
-fork), it prints `CARRIED ... (in v6.18.N: drop <fork commit>)` for each carried fix
-that the release contains, and checks the other fixes against the release's tree. When the
-release's version of a carried fix changes other lines than the fork's, it prints `(in
-v6.18.N as <sha>, which changes other lines than <fork commit>: compare them before
-dropping it)`: the fork's version can hold more than the release's, and then the fork
-keeps only what the release lacks (AGENTS.md's steps for the move say how).
+own patches, and those that had only been posted, don't have such a line, so the script
+doesn't know them: before taking a candidate, search the fork's commits for its subject
+and its sha (`git log --grep`, from the base tag to `prime`). With `--release v6.18.N` (a
+newer release, for moving the fork), it prints `CARRIED ... (in v6.18.N: drop <fork
+commit>)` for each carried fix that the release contains, and checks the other fixes
+against the release's tree. When the release's version of a carried fix changes other
+lines than the fork's, it prints `(in v6.18.N as <sha>, which changes other lines than
+<fork commit>: compare them before dropping it)`: the fork's version can hold more than
+the release's, and then the fork keeps only what the release lacks (AGENTS.md's steps
+for the move say how).
 
 ## 3. Decide which to take
 
@@ -110,10 +151,10 @@ Take only what is all of:
   the deployment facts say what the machines run, load and mount, and who can reach
   perf, BPF, the GPU, KVM, Bluetooth and the modules; for the SMB client, see "SMB
   client fixes" below;
-- small, merged by its maintainer, with no `Fixes: <it>` follow-up in Linus's tree (the
-  script notes `[followed by ...]`), and CLEAN or failing only on context you can fix
-  with one substitution; a fix that needs more only when it is important and small
-  enough to backport by hand;
+- small, merged by its maintainer (or only posted, if the user agreed: section 2), with
+  no `Fixes: <it>` follow-up in Linus's tree (the script notes `[followed by ...]`), and
+  CLEAN or failing only on context you can fix with one substitution; a fix that needs
+  more only when it is important and small enough to backport by hand;
 - a bug 6.18 really has. CLEAN doesn't show that: 86b6471e690c applied cleanly, but its
   bug needs 1e3b9e1c77fe, a reordering 6.18 never got. The script notes
   `[fixes X, not in the release]` when a `Fixes:` tag names a commit X that v6.18
@@ -185,7 +226,8 @@ reverted it.
 - Put the change in the work tree: `git format-patch -1 --stdout <sha> | git apply` for
   a mainline commit that applies, or the patch file from stable-queue
   (`git -C ~/cloned/stable-queue show origin/master:queue-6.18/<name>.patch`, or
-  `releases/6.18.N/<name>.patch` for a release that the fork isn't on yet).
+  `releases/6.18.N/<name>.patch` for a release that the fork isn't on yet), or the mail
+  of a patch that was only posted (`mbox/` after its patchwork `web_url`).
   A version whose context differs from mainline's can still rely on a lock that 6.18
   lacks: stable-queue's 6.18 version of 8e324d767bdc (at stable-queue ac7ae9913631)
   changed mainline's lines, but took `timer->lock`, with interrupts on, outside 6.18's
@@ -197,9 +239,10 @@ reverted it.
 - Compile the touched directories with prime's configuration (AGENTS.md, "Before
   committing"): a clean apply can still use a helper that 6.18 lacks.
 - Commit it in the form that "This fork" gives (upstream's author, date and message, a
-  `commit <sha> upstream.` line after the subject, a `[ Backport to 6.18: ... ]` note for
-  a backport, and a `[ prime: ... ]` note with the reachability that made you take it),
-  through the index, as "Using git safely" says. One fix per commit.
+  `commit <sha> upstream.` line after the subject unless the patch was only posted, a
+  `[ Backport to 6.18: ... ]` note for a backport, and a `[ prime: ... ]` note with the
+  reachability that made you take it), through the index, as "Using git safely" says. One
+  fix per commit.
 - Get it reviewed (AGENTS.md).
 
 ## 5. Verify
