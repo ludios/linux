@@ -68,7 +68,8 @@ master and lists the fixes since the second-newest release that look like securi
 `prime`'s tree. The fixes that `prime` carries come first, as CARRIED lines, one for
 each upstream sha that a commit names: a line whose subject is `(not in this repository)`
 is usually the other copy of a drm fix, which the commit's `(cherry picked from commit
-<sha>)` line names, or a fix from net.git in a checkout that hasn't fetched net.git.
+<sha>)` line names, or a fix from net.git or ipsec.git in a checkout that hasn't fetched
+that tree.
 
 It also marks each listed fix with what `~/cloned/stable-queue` (a bare clone of
 stable-queue.git, which it fetches) did last with it after the release it compares with:
@@ -90,22 +91,27 @@ git clone --bare https://git.kernel.org/pub/scm/linux/kernel/git/stable/stable-q
 ```
 
 The script takes its candidates only from Linus's tree, which gets the networking fixes
-from net.git about once a week, and a networking bug can be public before that. So also
-read what net.git has beyond Linus's tree:
+from net.git about once a week, and a networking bug can be public before that. net.git in
+turn gets most IPsec fixes from ipsec.git (MAINTAINERS lists its files under "NETWORKING
+[IPSEC]"), often only after several weeks. So also read what these two have beyond Linus's
+tree:
 
 ```sh
-git fetch https://git.kernel.org/pub/scm/linux/kernel/git/netdev/net.git main &&
-  git rev-parse FETCH_HEAD &&
-  git log --no-merges --abbrev=12 --format='%h %an %s' linus/master..FETCH_HEAD
+git fetch https://git.kernel.org/pub/scm/linux/kernel/git/netdev/net.git +main:refs/prime-sweep/net &&
+  git fetch https://git.kernel.org/pub/scm/linux/kernel/git/klassert/ipsec.git +master:refs/prime-sweep/ipsec &&
+  git rev-parse refs/prime-sweep/net refs/prime-sweep/ipsec &&
+  git log --no-merges --abbrev=12 --format='%h %an %s' refs/prime-sweep/net refs/prime-sweep/ipsec --not linus/master
 ```
 
-nixpkgs's prime-security-sweep skill names the last commit of net.git that was read;
-afterwards, put the new one there. The fixes that Linus has pulled since then are not in
+nixpkgs's prime-security-sweep skill names the last commit of each that was read;
+afterwards, put the new ones there. The fixes that Linus has pulled since then are not in
 this list: read those merges (`git log --merges --grep=netdev/net linus/master`), as the
 script's patterns miss some of their fixes. Judge each fix by section 3, and make the
 script's checks by hand: whether it applies (`git show <sha> | git apply --check`), whether
-6.18 has the commit that its `Fixes:` line names, and whether net.git has a follow-up or a
-revert (`git log --grep=<its first 12 digits> linus/master..FETCH_HEAD`).
+6.18 has the commit that its `Fixes:` line names, and whether one of the two trees has a
+follow-up or a revert (`git log --grep=<its first 12 digits> refs/prime-sweep/net
+refs/prime-sweep/ipsec --not linus/master`). Make this last check also for the fixes from
+these trees that `prime` already carries.
 
 When one of these fixes, or a disclosure, is about a kind of bug that can be in several
 places, look for related patches on the netdev list, by words of the subject and by the
@@ -124,9 +130,9 @@ with an HTML page. The `Message-ID` at the end of a patch's `web_url` gives its 
 user agent).
 
 A patch that is only posted can be wrong, and can change before it is merged. So take one
-only if the user agrees. Before asking, fetch net.git again to see that it still isn't
-merged, read its thread, and tell the user what the replies say. AGENTS.md ("This fork")
-says how to mark the two kinds of commits.
+only if the user agrees. Before asking, fetch net.git and ipsec.git again to see that it
+still isn't merged, read its thread, and tell the user what the replies say. AGENTS.md
+("This fork") says how to mark the two kinds of commits.
 
 The script reads the carried fixes from the `commit <sha> upstream.` lines between the
 fork's base tag and `prime`, so a fix shows as CARRIED once it is committed. The user's
