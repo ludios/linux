@@ -267,10 +267,10 @@ of that, smoke-test the patched paths as a normal user in a user namespace and c
 that `dmesg` stays clean.
 
 Then have one `codex exec --skip-git-repo-check -s read-only -c model="<the Astra model
-that AGENTS.md names>" -c model_reasoning_effort="xhigh" -C <scratch dir> -o <report> -`
-per taken patch, run in the background with the prompt in a quoted heredoc as AGENTS.md
-shows, compare the
-patch as applied (a read-only tree of the fork with the fix: `git archive <commit> | tar
+that AGENTS.md names>" -c model_reasoning_effort="xhigh" -c project_doc_max_bytes=0
+-C <scratch dir> -o <report> -` per taken patch, run in the background with the prompt in
+a quoted heredoc as AGENTS.md shows (which also names the model to ask if OpenAI refuses
+the prompt), compare the patch as applied (a read-only tree of the fork with the fix: `git archive <commit> | tar
 -x -C <scratch dir>`) against mainline at the fix's parent: is the bug in 6.18, do the
 helpers, locking and callers it relies on match, does it need commits 6.18 lacks (this
 caught the 86b6471e690c no-op). Keep the reports in
