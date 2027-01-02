@@ -8859,10 +8859,16 @@ static int btrfs_rename(struct mnt_idmap *idmap,
 			}
 			BUG_ON(new_inode->i_nlink == 0);
 		} else {
-			/* As in btrfs_rmdir(). */
-			if (S_ISDIR(new_inode->i_mode))
+			/*
+			 * As in btrfs_rmdir(). For a file with other names, the
+			 * second call would make too many fsyncs commit.
+			 */
+			if (S_ISDIR(new_inode->i_mode)) {
 				btrfs_record_dir_removal(trans, BTRFS_I(new_dir),
 							 BTRFS_I(new_inode));
+				btrfs_record_unlink_dir(trans, BTRFS_I(new_dir),
+							BTRFS_I(new_inode), false);
+			}
 
 			btrfs_record_replaced_inode(trans, BTRFS_I(new_inode),
 						    BTRFS_I(old_inode),
