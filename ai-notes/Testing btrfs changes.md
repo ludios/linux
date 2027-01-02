@@ -33,7 +33,7 @@ Everything needs only nix, `/dev/kvm` and a checkout. nixpkgs comes from `<nixpk
 - **A race of a few instructions:** a temporary patch with `msleep()` or a boot parameter in a throwaway build. Never put it into the tree that has the fix. For a failure in a later transaction, which no fault injection hits reliably, the same way: a boot parameter that lets `btrfs_replace_file_extents()` return -ENOSPC for its second transaction showed the double free of a preallocated extent.
 - After a test, look at more than the test's own result: `btrfs check`, `btrfs device stats`, `btrfs scrub`, `dmesg`, and a second mount. A fsck that ends with status 0 can still have printed errors about the log tree or the free space tree.
 
-`btrfs check` of a crashed copy sees the state before log replay. Check once more after a mount.
+`btrfs check` of a crashed copy sees the state before log replay. Check once more after a mount. In the middle of a balance, only the second check counts: the first one can report wrong references (in about 1 of 15 power failures, without this fork's fixes, too), and the mount finishes the relocation.
 
 ## Traps
 
