@@ -5454,23 +5454,15 @@ process:
 
 	if (!ret)
 		ret = btrfs_log_prealloc_extents(trans, inode, path, ctx);
-	if (ret) {
-		/*
-		 * The list of modified extents is empty now, and the commit of
-		 * the current transaction doesn't wait for the ordered extents.
-		 * So an fsync in the next transaction, before they complete,
-		 * must not rely on that list.
-		 */
-		btrfs_set_inode_full_sync(inode);
-		return ret;
-	}
 
 	/*
-	 * We have logged all extents successfully, now make sure the commit of
-	 * the current transaction waits for the ordered extents to complete
-	 * before it commits and wipes out the log trees, otherwise we would
-	 * lose data if an ordered extents completes after the transaction
-	 * commits and a power failure happens after the transaction commit.
+	 * Now make sure the commit of the current transaction waits for the
+	 * ordered extents to complete before it commits and wipes out the log
+	 * trees, otherwise we would lose data if an ordered extents completes
+	 * after the transaction commits and a power failure happens after the
+	 * transaction commit. Do it even if we failed to log an extent: the
+	 * caller then forces a commit, and as the list of modified extents is
+	 * empty now, an fsync in the next transaction wouldn't log them.
 	 */
 	list_for_each_entry_safe(ordered, tmp, &ctx->ordered_extents, log_list) {
 		list_del_init(&ordered->log_list);
@@ -5487,7 +5479,7 @@ process:
 		btrfs_put_ordered_extent(ordered);
 	}
 
-	return 0;
+	return ret;
 }
 
 static int get_inode_size_to_log(struct btrfs_trans_handle *trans,
