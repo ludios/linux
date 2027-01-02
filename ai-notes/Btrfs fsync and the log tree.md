@@ -83,7 +83,7 @@ On `struct btrfs_root` (for a subvolume, and for `log_root_tree` itself), all un
 - Every mode must log all xattrs, because replay deletes each subvolume xattr that the log lacks.
 - For `i_nlink == 0`, the delayed inode must be flushed first, or the last ref would be logged and replay would bring the name back.
 - Never modify the log tree while holding a lock on a subvolume tree leaf, which can deadlock: clone the leaf first (`clone_leaf()`).
-- Load inodes with `btrfs_iget_logging()` (NOFS, and in this fork -ENOENT for a deleted inode that is still being evicted, as waiting for it can deadlock) and drop them with `btrfs_add_delayed_iput()`: a final iput would evict the inode under our locks and handle.
+- Load inodes with `btrfs_iget_logging()` (NOFS, and in this fork -ENOENT for a deleted inode that is still being evicted, see "Eviction" in "Btrfs locking and waiting rules.md") and drop them with `btrfs_add_delayed_iput()`: a final iput would evict the inode under our locks and handle.
 
 Extents:
 
