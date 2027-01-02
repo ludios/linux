@@ -6006,13 +6006,21 @@ struct btrfs_inode *btrfs_iget(u64 ino, struct btrfs_root *root)
  * If the inode was deleted and is being evicted, the eviction may have to
  * commit the transaction to get metadata space (see evict_flush_states), and
  * the commit waits for our handle. So don't wait for the eviction, and return
- * -ENOENT, as btrfs_iget() does after it.
+ * -ENOENT, as btrfs_iget() does after it, unless the eviction had no space.
+ * During log replay, do wait: no eviction deletes anything then.
  */
 struct btrfs_inode *btrfs_iget_in_trans(u64 ino, struct btrfs_root *root)
 {
 	struct btrfs_iget_args args = { .ino = ino, .root = root };
 	struct btrfs_inode *inode;
 	struct inode *vfs_inode;
+	unsigned int nofs_flag;
+
+	/*
+	 * btrfs_alloc_inode() uses GFP_KERNEL, which can recurse back into the
+	 * filesystem and attempt a transaction commit, resulting in a deadlock.
+	 */
+	nofs_flag = memalloc_nofs_save();
 
 	vfs_inode = iget5_locked_rcu(root->fs_info->sb, btrfs_inode_hash(ino, root),
 				     btrfs_find_actor_in_trans,
@@ -6021,6 +6029,8 @@ struct btrfs_inode *btrfs_iget_in_trans(u64 ino, struct btrfs_root *root)
 		inode = ERR_PTR(-ENOENT);
 	else
 		inode = btrfs_iget_finish(vfs_inode ? BTRFS_I(vfs_inode) : NULL);
+
+	memalloc_nofs_restore(nofs_flag);
 
 	if (args.pinned)
 		btrfs_add_delayed_iput(BTRFS_I(args.pinned));

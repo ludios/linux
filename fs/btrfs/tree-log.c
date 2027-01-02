@@ -263,24 +263,11 @@ static void wait_log_commit(struct btrfs_root *root, int transid);
 
 static struct btrfs_inode *btrfs_iget_logging(u64 objectid, struct btrfs_root *root)
 {
-	unsigned int nofs_flag;
-	struct btrfs_inode *inode;
-
 	/* Only meant to be called for subvolume roots and not for log roots. */
 	ASSERT(btrfs_is_fstree(btrfs_root_id(root)));
 
-	/*
-	 * We're holding a transaction handle whether we are logging or
-	 * replaying a log tree, so we must make sure NOFS semantics apply
-	 * because btrfs_alloc_inode() may be triggered and it uses GFP_KERNEL
-	 * to allocate an inode, which can recurse back into the filesystem and
-	 * attempt a transaction commit, resulting in a deadlock.
-	 */
-	nofs_flag = memalloc_nofs_save();
-	inode = btrfs_iget_in_trans(objectid, root);
-	memalloc_nofs_restore(nofs_flag);
-
-	return inode;
+	/* We have a transaction handle, whether we log or replay a log tree. */
+	return btrfs_iget_in_trans(objectid, root);
 }
 
 /*
