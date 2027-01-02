@@ -79,6 +79,9 @@
 struct btrfs_iget_args {
 	u64 ino;
 	struct btrfs_root *root;
+	/* These two are only for btrfs_iget_in_trans(). */
+	struct inode *pinned;
+	bool deleted;
 };
 
 struct btrfs_rename_ctx {
@@ -5894,6 +5897,48 @@ static struct btrfs_inode *btrfs_iget_locked(u64 ino, struct btrfs_root *root)
 }
 
 /*
+ * Like btrfs_find_actor(), but don't let find_inode() wait for the eviction of
+ * a deleted inode. It looks for I_FREEING only after we return, so if the inode
+ * isn't being evicted yet, take a reference, so that it can't be.
+ */
+static int btrfs_find_actor_in_trans(struct inode *inode, void *opaque)
+{
+	struct btrfs_iget_args *args = opaque;
+
+	if (args->deleted || !btrfs_find_actor(inode, args))
+		return 0;
+
+	if (inode == args->pinned)
+		return 1;
+
+	if (igrab(inode)) {
+		/* Another task failed to read the one that we found before. */
+		if (args->pinned)
+			btrfs_add_delayed_iput(BTRFS_I(args->pinned));
+		args->pinned = inode;
+		return 1;
+	}
+
+	/* These evictions don't delete anything, so they don't need space. */
+	if (inode->i_nlink > 0 ||
+	    test_bit(BTRFS_FS_LOG_RECOVERING, &args->root->fs_info->flags))
+		return 1;
+
+	args->deleted = true;
+	return 0;
+}
+
+static int btrfs_init_locked_inode_in_trans(struct inode *inode, void *p)
+{
+	struct btrfs_iget_args *args = p;
+
+	if (args->deleted)
+		return -ENOENT;
+
+	return btrfs_init_locked_inode(inode, args);
+}
+
+/*
  * Get an inode object given its inode number and corresponding root.  Path is
  * preallocated to prevent recursing back to iget through allocator.
  */
@@ -5918,16 +5963,11 @@ struct btrfs_inode *btrfs_iget_path(u64 ino, struct btrfs_root *root,
 	return inode;
 }
 
-/*
- * Get an inode object given its inode number and corresponding root.
- */
-struct btrfs_inode *btrfs_iget(u64 ino, struct btrfs_root *root)
+static struct btrfs_inode *btrfs_iget_finish(struct btrfs_inode *inode)
 {
-	struct btrfs_inode *inode;
 	struct btrfs_path *path;
 	int ret;
 
-	inode = btrfs_iget_locked(ino, root);
 	if (!inode)
 		return ERR_PTR(-ENOMEM);
 
@@ -5946,6 +5986,45 @@ struct btrfs_inode *btrfs_iget(u64 ino, struct btrfs_root *root)
 		return ERR_PTR(ret);
 
 	unlock_new_inode(&inode->vfs_inode);
+	return inode;
+}
+
+/*
+ * Get an inode object given its inode number and corresponding root.
+ *
+ * This waits for an inode that is being evicted. With a transaction handle, use
+ * btrfs_iget_in_trans() if the inode may have been deleted.
+ */
+struct btrfs_inode *btrfs_iget(u64 ino, struct btrfs_root *root)
+{
+	return btrfs_iget_finish(btrfs_iget_locked(ino, root));
+}
+
+/*
+ * Like btrfs_iget(), for a task that has a transaction handle.
+ *
+ * If the inode was deleted and is being evicted, the eviction may have to
+ * commit the transaction to get metadata space (see evict_flush_states), and
+ * the commit waits for our handle. So don't wait for the eviction, and return
+ * -ENOENT, as btrfs_iget() does after it.
+ */
+struct btrfs_inode *btrfs_iget_in_trans(u64 ino, struct btrfs_root *root)
+{
+	struct btrfs_iget_args args = { .ino = ino, .root = root };
+	struct btrfs_inode *inode;
+	struct inode *vfs_inode;
+
+	vfs_inode = iget5_locked_rcu(root->fs_info->sb, btrfs_inode_hash(ino, root),
+				     btrfs_find_actor_in_trans,
+				     btrfs_init_locked_inode_in_trans, &args);
+	if (args.deleted)
+		inode = ERR_PTR(-ENOENT);
+	else
+		inode = btrfs_iget_finish(vfs_inode ? BTRFS_I(vfs_inode) : NULL);
+
+	if (args.pinned)
+		btrfs_add_delayed_iput(BTRFS_I(args.pinned));
+
 	return inode;
 }
 

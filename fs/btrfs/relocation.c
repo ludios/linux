@@ -3246,7 +3246,8 @@ static int delete_block_group_cache(struct btrfs_block_group *block_group,
 	if (inode)
 		goto truncate;
 
-	btrfs_inode = btrfs_iget(ino, root);
+	/* relocate_block_group() has a transaction handle. */
+	btrfs_inode = btrfs_iget_in_trans(ino, root);
 	if (IS_ERR(btrfs_inode))
 		return -ENOENT;
 	inode = &btrfs_inode->vfs_inode;
