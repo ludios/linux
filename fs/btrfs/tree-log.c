@@ -6198,6 +6198,23 @@ static bool can_log_conflicting_inode(const struct btrfs_trans_handle *trans,
 	return false;
 }
 
+/*
+ * Returns -ENOENT also for a directory that was removed, but is still in memory,
+ * for example because it is open: btrfs_log_inode() can't log it.
+ */
+static struct btrfs_inode *iget_conflicting_inode(u64 ino, struct btrfs_root *root)
+{
+	struct btrfs_inode *inode = btrfs_iget_logging(ino, root);
+
+	if (!IS_ERR(inode) && S_ISDIR(inode->vfs_inode.i_mode) &&
+	    inode->vfs_inode.i_nlink == 0) {
+		btrfs_add_delayed_iput(inode);
+		return ERR_PTR(-ENOENT);
+	}
+
+	return inode;
+}
+
 static int add_conflicting_inode(struct btrfs_trans_handle *trans,
 				 struct btrfs_root *root,
 				 struct btrfs_path *path,
@@ -6217,7 +6234,7 @@ static int add_conflicting_inode(struct btrfs_trans_handle *trans,
 	if (ctx->num_conflict_inodes >= MAX_CONFLICT_INODES)
 		return BTRFS_LOG_FORCE_COMMIT;
 
-	inode = btrfs_iget_logging(ino, root);
+	inode = iget_conflicting_inode(ino, root);
 	/*
 	 * If the other inode that had a conflicting dir entry was deleted in
 	 * the current transaction then we either:
@@ -6354,7 +6371,7 @@ static int log_conflicting_inodes(struct btrfs_trans_handle *trans,
 		list_del(&curr->list);
 		kfree(curr);
 
-		inode = btrfs_iget_logging(ino, root);
+		inode = iget_conflicting_inode(ino, root);
 		/*
 		 * If the other inode that had a conflicting dir entry was
 		 * deleted in the current transaction, we need to log its parent
@@ -7274,6 +7291,18 @@ log_extents:
 						 &delayed_del_list, ctx);
 		if (ret)
 			goto out_unlock;
+	}
+
+	/*
+	 * Log replay ignores all items of an inode without links. So if this is a
+	 * directory that was removed, replay wouldn't know that entries were moved
+	 * or deleted from it before, even if that was in the log already. Check it
+	 * after the link count was logged, as another task may have just removed
+	 * the directory.
+	 */
+	if (S_ISDIR(inode->vfs_inode.i_mode) && inode->vfs_inode.i_nlink == 0) {
+		ret = BTRFS_LOG_FORCE_COMMIT;
+		goto out_unlock;
 	}
 
 	spin_lock(&inode->lock);
