@@ -265,9 +265,31 @@ static struct btrfs_inode *btrfs_iget_logging(u64 objectid, struct btrfs_root *r
 {
 	unsigned int nofs_flag;
 	struct btrfs_inode *inode;
+	struct btrfs_inode *cached;
+	bool deleted = false;
 
 	/* Only meant to be called for subvolume roots and not for log roots. */
 	ASSERT(btrfs_is_fstree(btrfs_root_id(root)));
+
+	/*
+	 * btrfs_iget() waits for an inode that is being evicted. If the inode
+	 * was deleted, the eviction may have to commit the transaction to get
+	 * metadata space (see evict_flush_states), and the commit waits for our
+	 * transaction handle, resulting in a deadlock. So don't wait, return
+	 * what btrfs_iget() returns once the inode is gone. If the inode isn't
+	 * being evicted, hold a reference until btrfs_iget() has its own, so
+	 * that no eviction can start in between.
+	 */
+	xa_lock(&root->inodes);
+	cached = xa_load(&root->inodes, objectid);
+	if (cached && !igrab(&cached->vfs_inode)) {
+		deleted = (cached->vfs_inode.i_nlink == 0);
+		cached = NULL;
+	}
+	xa_unlock(&root->inodes);
+
+	if (deleted)
+		return ERR_PTR(-ENOENT);
 
 	/*
 	 * We're holding a transaction handle whether we are logging or
@@ -279,6 +301,9 @@ static struct btrfs_inode *btrfs_iget_logging(u64 objectid, struct btrfs_root *r
 	nofs_flag = memalloc_nofs_save();
 	inode = btrfs_iget(objectid, root);
 	memalloc_nofs_restore(nofs_flag);
+
+	if (cached)
+		btrfs_add_delayed_iput(cached);
 
 	return inode;
 }
