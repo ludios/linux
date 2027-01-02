@@ -5454,8 +5454,16 @@ process:
 
 	if (!ret)
 		ret = btrfs_log_prealloc_extents(trans, inode, path, ctx);
-	if (ret)
+	if (ret) {
+		/*
+		 * The list of modified extents is empty now, and the commit of
+		 * the current transaction doesn't wait for the ordered extents.
+		 * So an fsync in the next transaction, before they complete,
+		 * must not rely on that list.
+		 */
+		btrfs_set_inode_full_sync(inode);
 		return ret;
+	}
 
 	/*
 	 * We have logged all extents successfully, now make sure the commit of
