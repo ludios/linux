@@ -3,7 +3,7 @@
 # See powerfail.py for the options and what is checked. Exits with 1 if it found something that isn't a known open bug, 124 if the VM crashed or hung.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")"); build=$1 log=$2; shift 2
-mkdir -p "$log"; cp "$here"/powerfail.py "$here"/powerfail-load.c "$log/"; rm -f "$log/rounds.jsonl"
+mkdir -p "$log"; cp "$here"/powerfail.py "$here"/powerfail-load.c "$log/"; rm -rf "$log"/{rounds.jsonl,guest.log,fail-*,hung-*}
 script=$(mktemp "${TMPDIR:-/tmp}/powerfail.XXXXXX"); trap 'rm -f "$script"' EXIT
 cat > "$script" <<G
 gcc -O2 -o /tmp/powerfail-load /out/powerfail-load.c -lpthread || exit 2

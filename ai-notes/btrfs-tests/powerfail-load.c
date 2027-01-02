@@ -36,7 +36,7 @@ static atomic_int stop; static struct th *all[MAXT]; static atomic_int nall;
 
 static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
 static uint64_t rnd(struct th *t) { uint64_t x = t->rng; x ^= x << 13; x ^= x >> 7; x ^= x << 17; return t->rng = x; }
-static int pct(struct th *t, int p) { return (int)(rnd(t) >> 8) % 100 < p && p > 0 ? (rnd(t), 1) : 0; }
+static int pct(struct th *t, int p) { return (int)((rnd(t) >> 8) % 100) < p; }
 static int below(struct th *t, int n) { return (rnd(t) >> 11) % n; }
 static struct rec *add(struct th *t, int kind) {
     if (t->n == t->cap) { t->cap = t->cap ? t->cap * 2 : 1024; t->r = realloc(t->r, t->cap * sizeof *t->r); if (!t->r) err(3, "realloc"); }
@@ -262,6 +262,7 @@ int main(int argc, char **argv) {
     M = argv[1]; DM = argv[2]; int secs = atoi(argv[3]); uint64_t seed = strtoull(argv[4], 0, 0);
     struct { const char *n; int *v; } o[] = { { "workers", &WORKERS }, { "dirs", &DIRS }, { "syncers", &SYNCERS }, { "writers", &WRITERS }, { "links", &LINKS }, { "race", &RACE }, { "xdir", &XDIR }, { "commit_ms", &COMMIT_MS }, { "dropc_ms", &DROPC_MS }, { "bigmb", &BIGMB }, { "margin", &MARGIN }, { "statics", &STATICS }, { "shared", &SHARED }, { "pause", &PAUSE }, { "presync", &PRESYNC }, { "dirsync", &DIRSYNC }, { "early", &EARLY }, { "hogs", &HOGS }, { "nice", &NICE } };
     for (int i = 6; i < argc; i++) { char *e = strchr(argv[i], '='); int f = 0; for (size_t j = 0; e && j < sizeof o / sizeof *o; j++) if (!strncmp(argv[i], o[j].n, e - argv[i]) && strlen(o[j].n) == (size_t)(e - argv[i])) { *o[j].v = atoi(e + 1); f = 1; } if (!f) errx(3, "option %s", argv[i]); }
+    if (SHARED < 1 || SHARED > 16 || WORKERS < 1) errx(3, "shared must be 1 to 16, workers at least 1");
     if ((root = open(M, O_RDONLY | O_DIRECTORY)) < 0 || (ctl = open("/dev/mapper/control", O_RDWR)) < 0) err(3, "open");
     struct th *t = nt(seed); hello(t); struct stat st; fstat(root, &st); uint64_t ri = st.st_ino;
     for (int i = 0; i < SHARED; i++) { char n[20]; sprintf(n, "d%d", i); struct file f; if ((dfd[i] = do_create(t, root, ri, n, n, 1, &f)) < 0) errx(3, "mkdir"); dino[i] = f.ino; }

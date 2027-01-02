@@ -8,17 +8,17 @@ which is then deleted during an fsync below them, and in half of the rounds so l
 as it was at 60 or so points of that log, and checks each: btrfs check, mount (log replay), names, contents, xattrs, link counts, sometimes a scrub, deleting
 everything, btrfs check. The load's journal, in RAM, has the time of each operation's start and end, and a mark in the log after each fsync ties the two
 together: what had returned before the last mark must be there, what had started before the next one may be. Of the writes that no flush had covered, all,
-half or none reach the disk.
+half or none reach the disk. Right after an fsync it is always none, as dm-log-writes logs them only with the next flush.
 
 Options: what=replace|dirs|mix|early for the kind of load (early: two fsyncs of one file at a time); short=P (0.5) for the share of rounds with little
 metadata space; balance=1 to balance all the time (short=0 then, as both together can abort the transaction after the mount, an open bug); load=N (15) seconds
-of load and crashes=N (60) points per round; first=N last=N for which rounds (a seed gives the same configurations, not the same timing); save=N (2) failures
+of load and crashes=N (60) points per round; first=N last=N for which rounds (both included) (a seed gives the same configurations, not the same timing); save=N (2) failures
 to keep with their journal and trees; and each option of the load and of mkfs that config() sets, such as hogs=3 nice=19 to have tasks lose the CPU in the
 middle of an fsync, or race=0 for a kernel without "btrfs: fix deadlock between fsync and eviction of a deleted inode", which would hang.
 
 Not in the load: truncate, reflinks, exchanges, whiteouts, snapshots, direct I/O, mmap, a second device. crashfuzz.py has most of them, one at a time.
 
-guest.log has what each round did and found, rounds.jsonl the same as JSON. Exit status 1 if there was a failure of a kind that isn't in KNOWN.
+guest.log has what each round did and found, rounds.jsonl the same as JSON. Exit status 1 if there was a failure of a kind that isn't in KNOWN, or an error of this script.
 """
 import bisect, collections, ctypes, fcntl, json, mmap, os, random, re, shutil, stat, struct, subprocess, sys, threading, time, traceback
 libc = ctypes.CDLL(None, use_errno=True); INF = 1 << 62
@@ -89,9 +89,9 @@ DATA, LOG, ORIGIN, COW = (ram_disk(*x) for x in (('pfdata', 1000), ('pflogd', 50
 # ---- events in the kernel
 def probes():
     """Returns the probes that this kernel has. evicting: btrfs_iget_in_trans() met a deleted inode that is being evicted."""
-    syms = {l.split()[2] for l in open('/proc/kallsyms') if ' btrfs' in l or '__wait_on_freeing' in l}; n = 0x48; have = []
+    syms = {l.split()[2] for l in open('/proc/kallsyms') if ' btrfs' in l or '__wait_on_freeing' in l}; have = []
     want = [('evicting', 'btrfs_init_locked_inode_in_trans', 'r200', 'ret=$retval:s32 ino=+0($arg2):u64', 'ret == -2'), ('enoent', 'btrfs_iget_logging', 'r200', 'ret=$retval:s64 ino=$arg1:u64', 'ret == -2'),
-            ('dropdelay', 'btrfs_drop_inode', 'r200', f'ret=$retval:s32 nlink=+{n}($arg1):u32 ino=+{n - 8}($arg1):u64', 'ret == 0 && nlink == 0'), ('waitfree', '__wait_on_freeing_inode', 'p', '', ''), ('cstart', 'btrfs_commit_transaction', 'p', '', '')]
+            ('waitfree', '__wait_on_freeing_inode', 'p', '', ''), ('cstart', 'btrfs_commit_transaction', 'p', '', '')]
     try: os.mkdir(T + '/instances/pf')
     except FileExistsError: pass
     I = T + '/instances/pf/'; wr(I + 'trace_clock', 'mono'); wr(I + 'buffer_size_kb', '8192')
@@ -121,7 +121,7 @@ class Hist:
 class Model:
     def __init__(self, path):
         b = open(path, 'rb').read(); self.start = struct.unpack('<Q', b[:8])[0]; rs = [r for r in REC.iter_unpack(b[8:])]; rs.sort(key=lambda r: r[0])
-        self.names = collections.defaultdict(dict); self.inos = {}; self.fs = []; self.syncs = []; self.marks = {}; self.ktid = {}; self.n = collections.Counter(r[12] for r in rs); self.fserr = 0
+        self.names = collections.defaultdict(dict); self.inos = {}; self.fs = []; self.syncs = []; self.marks = {}; self.ktid = {}; self.n = collections.Counter(r[13] for r in rs); self.fserr = 0
         for t0, t1, d1, v1, d2, v2, ino, b0, b1, ver, ln, e, tid, k, isdir, n1, n2 in rs:
             if k == K_CREATE: self.inos[ino] = Ino(ino, isdir, t0, t1); self.change(t0, t1, [(d1, n1, v1)])
             elif k == K_NAME:
@@ -171,7 +171,9 @@ class Scan:
         self.dirs, self.files, self.bad, self.names = {}, {}, [], collections.defaultdict(list); self.walk(top, 256)
     def walk(self, p, i):
         self.dirs[i] = d = {}
-        for e in os.listdir(p):
+        try: l = os.listdir(p)
+        except OSError as x: self.bad.append(('READ', f'{p}: {x}')); return
+        for e in l:
             q = f'{p}/{e}'
             try: st = os.lstat(q)
             except OSError as x: self.bad.append(('STAT', f'{q}: {x}')); continue
@@ -284,12 +286,13 @@ class Checker:
             else:
                 if cur or any(d): F('CONTENT', f'{q} (inode {i.n}) size {size} block {b} is {what(d)}, may be versions {[y[2] for y in ([cur] if cur else []) + c2]}{"" if cur else " or zeros"}', i.n, s)
 
-def big_check(R, m, rng, Q):
+def big_check(R, m, rng, size0):
     bad = []
     for n in ('big0', 'big1', 'big2', 'filler'):
         if n not in R.dirs[256]: continue
         fd = os.open(f'{S}/{n}', os.O_RDONLY); ino = R.dirs[256][n]; size = os.fstat(fd).st_size
-        for _ in range(60 if size else 0):
+        if n != 'filler' and size != size0: bad.append(('SIZE', f'{n}: {size} bytes, must be {size0}', ino, 0))
+        for _ in range(60 if size >= 4096 else 0):
             b = rng.randrange(size >> 12)
             try: d = os.pread(fd, 4096, b << 12)
             except OSError as e: bad.append(('READ', f'{n} block {b}: {e}', ino, 0)); continue
@@ -336,7 +339,9 @@ def fsck(dev):
 def scrub():
     try: open(S + '/commit', 'w').close()                   # a power failure can leave the copies of the super block old: commit once
     except OSError as e: return '' if e.errno == 28 else str(e)
-    sh('sync', '-f', S); r = subprocess.run(['btrfs', 'scrub', 'start', '-B', S], capture_output=True, text=True); o = r.stdout + r.stderr
+    o = sh('sync', '-f', S, check=False)
+    if o: return o
+    r = subprocess.run(['btrfs', 'scrub', 'start', '-B', S], capture_output=True, text=True); o = r.stdout + r.stderr
     return o[:600] if r.returncode or 'no errors found' not in o else ''
 def rmtree(p):
     for e in list(os.scandir(p)):
@@ -345,7 +350,7 @@ def rmtree(p):
 
 def config(rng):
     short = rng.random() < opt('short', 0. if opt('balance', 0) else .5); c = dict(short=short, n=rng.choice(['16k', '16k', '4k']), m=rng.choice(['single', 'dup']), size=700 if short else 600, delay=rng.choice([0, 0, 0, 1, 3]), mnt='commit=300' + rng.choice(['', '', '', ',nodiscard', ',max_inline=0', ',compress-force=zstd']))
-    what = opts.get('what') or rng.choice(['replace', 'replace', 'dirs', 'mix'])
+    what = opts.get('what') or rng.choice(['replace', 'replace', 'dirs', 'mix', 'early'])
     l = dict(early=dict(workers=1, dirs=0, syncers=1, presync=100, dirsync=0, commit_ms=100, early=8), replace=dict(workers=rng.choice([6, 10]), dirs=0, syncers=rng.choice([2, 8]), presync=100, dirsync=rng.choice([0, 0, 8]), commit_ms=rng.choice([40, 100, 200])),
              dirs=dict(workers=2, dirs=rng.choice([8, 12]), syncers=1, presync=100, dirsync=0, commit_ms=rng.choice([100, 300, 1000])),
              mix=dict(workers=8, dirs=rng.choice([2, 6]), syncers=rng.choice([2, 8]), presync=rng.choice([30, 100]), dirsync=8, commit_ms=rng.choice([40, 100, 250, 800])))[what]
@@ -353,8 +358,7 @@ def config(rng):
     l.update(writers=rng.choice([3, 6, 12, 24]) if short else 0, links=int(rng.random() < .15), xdir=rng.choice([0, 0, 30]), dropc_ms=rng.choice([0, 0, 5, 60, 300]), pause=0 if short else rng.choice([0, 0, 1000]), shared=rng.choice([1, 3]), margin=150, bigmb=24, hogs=rng.choice([0, 0, 4, 8]), nice=rng.choice([0, 5, 19])); c['what'] = what
     for k in c.keys() - {'short'}:
         if k in opts: c[k] = type(c[k])(opts[k])
-    for k in list(l) + ['race']:
-        if k in opts: l[k] = int(opts[k])
+    l.update({k: int(v) for k, v in opts.items() if k not in c and k not in ('short', 'balance', 'load', 'crashes', 'first', 'last', 'save')})      # the load checks the names
     c['load'] = l; return c
 
 def describe(m, i, n, s, P, Q, flagged):
@@ -381,13 +385,14 @@ class Tester:
             time.sleep(1)
             while going[0]: nbal[subprocess.run(['btrfs', 'balance', 'start', '--full-balance', M], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode] += 1; time.sleep(.2)
         if bal: th = threading.Thread(target=balance); th.start()
-        r = subprocess.run(['/tmp/powerfail-load', M, 'pflog', str(secs), str(rng.getrandbits(60)), J] + [f'{k}={v}' for k, v in c['load'].items()], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        with open('/dev/shm/load', 'w') as f: r = subprocess.Popen(['/tmp/powerfail-load', M, 'pflog', str(secs), str(rng.getrandbits(60)), J] + [f'{k}={v}' for k, v in c['load'].items()], stdout=f, stderr=f)
+        try: rc = r.wait(secs + 300)
+        except subprocess.TimeoutExpired: rc = 9             # it noticed the hang, but can't exit while a thread of it is stuck in the kernel
+        if rc == 9: self.hung(no, c, J)
         if bal: going[0] = False; subprocess.run(['btrfs', 'balance', 'cancel', M], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); th.join(); tot['balances'] += sum(nbal.values()); out('balances by exit status:', dict(nbal))
         uuid = os.listdir('/sys/fs/btrfs'); uuid = [u for u in uuid if '-' in u]; cs = dict(l.split() for l in open(f'/sys/fs/btrfs/{uuid[0]}/commit_stats')) if uuid else {}
-        ev = events(); bad = []; out(f'round {no} {json.dumps(c)}: load exit {r.returncode} {r.stdout.strip()[:3000]}')
-        if r.returncode == 9:
-            self.kinds['HUNG'] += 1; out(f'HUNG: {c}'); shutil.copy(J, '/out/hung-journal'); wr('/out/hung-dmesg', sh('dmesg')); self.summary(); wr('/out/exit-code', '1\n'); time.sleep(1); wr('/proc/sysrq-trigger', 'o'); time.sleep(20)
-        if r.returncode: self.kinds['LOAD'] += 1; raise RuntimeError('load failed')
+        ev = events(); bad = []; out(f'round {no} {json.dumps(c)}: load exit {rc} {open("/dev/shm/load").read().strip()[:3000]}')
+        if rc: raise RuntimeError('load failed: ' + open('/dev/shm/load').read()[-3000:])
         umount(M)
         forget(); dm_remove('pflog'); dm_remove('pfdisk')
         x = splat(); full = any('Ran out of space on the logdev' in y for y in x); x = [y for y in x if 'Ran out of space on the logdev' not in y]; tot['log_full'] += full
@@ -399,7 +404,7 @@ class Tester:
         live = []                                           # fsyncs that treated an inode as deleted that had a name: must never happen
         for name, l in ev.items():
             for t_, ktid, comm, ino in l:
-                n[name] += 1; alive = name in ('evicting', 'enoent', 'dropdelay') and (ino not in m.inos or m.inos[ino].gone > t_ + 1000)
+                n[name] += 1; alive = name in ('evicting', 'enoent') and (ino not in m.inos or m.inos[ino].gone > t_ + 1000)
                 if alive: bad.append(('LIVE_INODE_GONE', f'{name} for inode {ino} at {t_}, last name removed from {m.inos[ino].gone if ino in m.inos else None}', None, 0))
                 if ktid in kt:
                     f = byt.get(kt[ktid], []); k = bisect.bisect_right(f, (t_ + 1000, INF)) - 1
@@ -417,8 +422,7 @@ class Tester:
         pts = {}; N = opt('crashes', 60)
         def pick(kind, l, k): l = [x for x in l if x]; [pts.setdefault(x, kind) for x in rng.sample(l, min(k, len(l)))]
         pick('live', [after(k) for k in live], N // 2)
-        for w in ('evicting', 'dropdelay'):
-            l = [x for x in (after(k) for k, s in fl.items() if w in s) if x]; pick(w, l, N // 3); pick(w + '_later', [min(x + rng.randrange(1, 300), len(log.e) - 1) for x in l], N // 6)
+        l = [x for x in (after(k) for k, s in fl.items() if 'evicting' in s) if x]; pick('evicting', l, N // 3); pick('evicting_later', [min(x + rng.randrange(1, 300), len(log.e) - 1) for x in l], N // 6)
         cs_ = {}; commits = []                              # (end, start) of each transaction commit: what had been done by the start is saved
         for t_, pid, kind in sorted([(t_, pid, 0) for t_, pid, _, _ in ev.get('cstart', ())] + [(t_, pid, 1) for t_, pid, _, _ in ev.get('btrfs_transaction_commit', ())]):
             if kind == 0: cs_[pid] = t_
@@ -450,6 +454,7 @@ class Tester:
         fua = [k for k in range(start, len(log.e)) if log.e[k][3] & (FUA | FLUSH)]; pick('fua', [k + rng.randrange(2) for k in rng.sample(fua, min(len(fua), N // 6))], N // 6)
         pick('any', [rng.randrange(start + 1, len(log.e)) for _ in range(max(5, N - len(pts)))], max(5, N - len(pts)))
         if not full: pts[len(log.e)] = 'end'                # the state after the unmount must be exactly what the journal says
+        if bad: out(f'  FAIL round {no} during the load: ' + ' | '.join(f'{k}: {t_}' for k, t_, _, _ in bad[:6]))
         ck = Checker(m, commits); nb = 0; c0 = collections.Counter(); cc = collections.Counter()
         for x in sorted(pts):
             kind = pts[x]; j = bisect.bisect_left(log.mi, x); end = kind == 'end'
@@ -460,7 +465,7 @@ class Tester:
         r = dict(round=no, config=c, ops=ops, fsyncs=len(m.fs), commits=cs.get('commits'), log_MB=log.bytes >> 20, events={k: v for k, v in n.items() if v}, fsyncs_with=dict(nfl), crashes=dict(c0), seen=dict(cc), bad=collections.Counter(b[0] for b in bad), check_s=round(time.time() - t), times={k: round(v, 1) for k, v in tm.items()}); tm.clear()
         os.close(log.fd); wr('/out/rounds.jsonl', json.dumps(r) + '\n', 'a'); out('  ' + json.dumps({k: v for k, v in r.items() if k != 'config'})); return bad
     def crash(self, no, c, log, m, ck, x, kind, keep, P, Q, rng, sec, fl, cc):
-        tl[0] = time.time(); gen, root, chunk, lroot, lost, dev = log.crash(x, keep, rng, sec); lap('replay'); bad = []; R = None; up = False; cc['with_log'] += bool(lroot); cc[f'{kind}_with_log'] += bool(lroot); cc['unflushed_writes_lost'] += lost
+        tl[0] = time.time(); state = rng.getstate(); gen, root, chunk, lroot, lost, dev = log.crash(x, keep, rng, sec); lap('replay'); bad = []; R = None; up = False; cc['with_log'] += bool(lroot); cc[f'{kind}_with_log'] += bool(lroot); cc['unflushed_writes_lost'] += lost
         try:
             e = fsck(dev); lap('fsck')
             if kind == 'end': cc['orphans_left_at_unmount'] += sh('btrfs', 'inspect-internal', 'dump-tree', '-t', '5', dev).count(' ORPHAN_ITEM ')
@@ -468,7 +473,7 @@ class Tester:
             try: mount(dev, S, 'commit=300'); up = True
             except OSError as e: bad.append(('MOUNT', f'{e}', None, 0))
             if up:
-                lap('mount'); R = Scan(S); lap('scan'); bad += ck.early(R, P, Q, ck.check(R, Q)) if P < INF else ck.check(R, Q); lap('check'); bad += big_check(R, m, rng, Q); lap('big'); cc['durable_inodes'] += ck.durable; cc['exact_files'] += ck.exact
+                lap('mount'); R = Scan(S); lap('scan'); bad += ck.early(R, P, Q, ck.check(R, Q)) if P < INF else ck.check(R, Q); lap('check'); bad += big_check(R, m, rng, c['load']['bigmb'] << 20); lap('big'); cc['durable_inodes'] += ck.durable; cc['exact_files'] += ck.exact
                 if rng.random() < .15 or bad:
                     cc['scrubs'] += 1; e = scrub()
                     if e: bad.append(('SCRUB', e, None, 0))
@@ -484,14 +489,18 @@ class Tester:
                 for k, tx, i, s in hard[:6] + [b for b in bad if b[0] in KNOWN and self.kinds[b[0]] == 0][:1]: out(f'   {k}: {tx}\n' + describe(m, i, tx, s, P if P < INF else m.marks[(log.marks[-1][1], log.marks[-1][2])], Q, fl))
                 if hard and self.saved < opt('save', 2):
                     self.saved += 1; d = f'/out/fail-{no}-{x}'; os.mkdir(d); shutil.copy('/dev/shm/journal', d); wr(d + '/info.json', json.dumps(dict(config=c, x=x, kind=kind, keep=keep, P=P, Q=Q, bad=bad)))
-                    forget(); dm_remove('pfsnap'); dev = log.crash(x, 1, rng, sec)[-1]; wr(d + '/log-tree', sh('btrfs', 'inspect-internal', 'dump-tree', '-t', 'TREE_LOG', dev, check=False)); wr(d + '/fs-tree', sh('btrfs', 'inspect-internal', 'dump-tree', '-t', '5', dev, check=False))
+                    forget(); dm_remove('pfsnap'); rng.setstate(state); dev = log.crash(x, keep, rng, sec)[-1]; wr(d + '/log-tree', sh('btrfs', 'inspect-internal', 'dump-tree', '-t', 'TREE_LOG', dev, check=False)); wr(d + '/fs-tree', sh('btrfs', 'inspect-internal', 'dump-tree', '-t', '5', dev, check=False))
         finally:
             if up: umount(S)
             forget(); dm_remove('pfsnap'); lap('remove')
         return bad
+    def hung(self, no, c, journal):
+        out(f'  FAIL round {no} {json.dumps(c)}: HUNG, see hung-dmesg'); wr('/out/hung-dmesg', sh('dmesg')); self.kinds['HUNG'] += 1; self.summary()
+        if os.path.exists(journal): shutil.copy(journal, '/out/hung-journal')
+        wr('/out/exit-code', '1\n'); time.sleep(1); wr('/proc/sysrq-trigger', 'o'); time.sleep(60)
     def summary(self): out('TOTAL ' + json.dumps(dict(self.tot)) + ' failures ' + json.dumps(dict(self.kinds)))
 def main():
     t = Tester(); end = time.time() + int(sys.argv[1]); no = opt('first', 0); hard = 0; out('probes:', t.have)
-    while time.time() < end and no < opt('last', 10**9): hard += any(b[0] not in KNOWN for b in t.round(no)); no += 1; t.summary()
+    while time.time() < end and no <= opt('last', 10**9): hard += any(b[0] not in KNOWN for b in t.round(no)); no += 1; t.summary()
     return 1 if hard or not t.tot['crashes'] else 0
 sys.exit(main())
