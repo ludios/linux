@@ -12,7 +12,7 @@ can be replayed, too.
 Options: WEIGHT_NAME=N (see Gen) for how often an op comes; mkfs=KIND,... (see MKFS); min=N (6) to shorten and save up to N failures
 of a kind per worker; skip=KIND,... to do that for none of these kinds; dup=1 to report a renamed file that has both names (a known open bug that hides others);
 deep=1 to demand that an fsync of a directory saves all that is new below new directories; sizes=1 to check sizes of unsynced files;
-hold=P (0.3) for how many iterations keep everything open that is unlinked or replaced.
+hold=P (0.3) for the share of iterations that keep everything open that is unlinked or replaced.
 
 Exit status 1 if there was a failure of a kind that isn't in KNOWN, or an error of this script.
 """
@@ -210,7 +210,7 @@ class Run:
                 S.dirs[d][n] = i
         elif k == 'munlink':                            # dir, first, step
             d = self.look(op[1])
-            for n in sorted(x for x in S.dirs[d] if x.startswith('L'))[op[2]::op[3]]: os.unlink(P(op[1]) + '/' + n); self.drop(d, n)
+            for n in sorted(x for x in S.dirs[d] if x.startswith('L'))[op[2]::op[3]]: self.hold(P(op[1]) + '/' + n); os.unlink(P(op[1]) + '/' + n); self.drop(d, n)
         elif k == 'rename':
             i = self.look(op[1]); sd, sn = self.parent(op[1]); d, n = self.parent(op[2])
             self.hold(P(op[2])); os.rename(P(op[1]), P(op[2]))
@@ -222,7 +222,7 @@ class Run:
             renameat2(P(op[1]), P(op[2]), 2); S.dirs[sd][sn] = b; S.dirs[d][n] = a; self.xchg = True
         elif k == 'white':                              # rename that leaves a whiteout, as overlayfs does it
             i = self.look(op[1]); sd, sn = self.parent(op[1]); d, n = self.parent(op[2])
-            renameat2(P(op[1]), P(op[2]), 4)
+            self.hold(P(op[2])); renameat2(P(op[1]), P(op[2]), 4)
             if S.dirs[d].get(n) != i:
                 if n in S.dirs[d]: self.replace(d, n)
                 self.white = True; S.dirs[d][n] = i; st = os.lstat(P(op[1])); S.dirs[sd][sn] = st.st_ino; S.ino[st.st_ino] = {'t': 's', 'm': st.st_mode & 0o777}
@@ -390,7 +390,7 @@ class Run:
                 got = get(R, d, n)
                 if got not in ok: self.fail('LOST_NAME_F' if got is None or get(H[now], d, n) == i else 'OLD_FILE_BACK', f'fsynced inode {i} (t={a}) name {d}/{n}: {got}, allowed {ok}', {i, (d, n)})
             for d, n in R.names(i):
-                if not any(get(s, d, n) == i for s in H[a:]): self.fail('STALE_NAME_F', f'fsynced inode {i} (t={a}) still has old name {d}/{n}')
+                if not any(get(s, d, n) == i for s in H[a:]): self.fail('REMOVED_DIR' if i in R.dirs and i not in H[a].ino else 'STALE_NAME_F', f'fsynced inode {i} (t={a}) still has old name {d}/{n}')
         # a rename must not leave both names
         for i in reach:
             a = self.t.get(i, 0); most = max(len(s.names(i)) for s in H[a:])
@@ -560,13 +560,14 @@ class Gen:
                 if not dst or not src or (src + '/').startswith(dst + '/') or (dst + '/').startswith(src + '/'): continue
                 i = 256
                 for n in dst.split('/'): i = S.dirs[i][n]
-                fd = r.randrange(3); q = [['open', fd, dst]] if r.random() < .5 else []
+                fd = r.randrange(3); o = r.random() < .5; q = [['open', fd, dst]] if o else []
                 for n, x in S.dirs[i].items():
-                    q.append(['rename', dst + '/' + n, self.newp(S)] if r.random() < .5 or S.dirs.get(x) else ['rmdir' if x in S.dirs else 'unlink', dst + '/' + n])
+                    to = next((p for p in (self.newp(S) for _ in range(9)) if not p.startswith(dst + '/')), 'z')
+                    q.append(['rename', dst + '/' + n, to] if r.random() < .5 or S.dirs.get(x) or S.ino[x]['t'] == 'v' else ['rmdir' if x in S.dirs else 'unlink', dst + '/' + n])
                 if r.random() < .3: q.append(['setx', dst, 'p', 'v%d' % r.randrange(100)])
                 q.append(['rename', src, dst])
                 if r.random() < .5: q.append(['rename', dst, self.newp(S)])
-                if r.random() < .5: q.append(['fsyncfd', fd] if r.random() < .3 else ['fsync', self.some(S, r.choice('fd'), False)])
+                if r.random() < .5: q.append(['fsyncfd', fd] if o and r.random() < .5 else ['fsync', self.some(S, r.choice('fd'), False)])
                 q = [x for x in q if None not in x]; self.q = q[1:]; o = q[0]
             elif k == 'hl':                         # give a file more names, replace one of them, and fsync some directory or file
                 dst = self.some(S, 'fffl')
