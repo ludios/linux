@@ -6437,6 +6437,14 @@ static int log_conflicting_inodes(struct btrfs_trans_handle *trans,
 		 */
 		ret = btrfs_log_inode(trans, inode, LOG_INODE_EXISTS, ctx);
 		/*
+		 * Since add_conflicting_inode() checked this, another task may
+		 * have moved something out of a directory that wasn't logged
+		 * yet, and be about to remove the directory. Then log replay
+		 * would delete what was moved.
+		 */
+		if (!ret && !can_log_conflicting_inode(trans, inode))
+			ret = BTRFS_LOG_FORCE_COMMIT;
+		/*
 		 * The inode's new name may be in a directory created in this
 		 * transaction. Log replay skips a name whose directory doesn't
 		 * exist and deletes an inode without names, so the directory
