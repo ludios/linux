@@ -8242,6 +8242,22 @@ int btrfs_drop_inode(struct inode *inode)
 	if (root == NULL)
 		return 1;
 
+	/*
+	 * Don't evict a deleted inode while we have a transaction handle, leave
+	 * it to the cleaner. The eviction would leak the space that it reserves,
+	 * and if metadata space is short, commit the transaction and free our
+	 * handle. Our own code should use btrfs_add_delayed_iput() when it has
+	 * a handle, but dput() can't.
+	 *
+	 * Without SB_ACTIVE, iput_final() evicts the inode in any case.
+	 */
+	if (inode->i_nlink == 0 && current->journal_info &&
+	    (inode->i_sb->s_flags & SB_ACTIVE)) {
+		__iget(inode);
+		btrfs_add_delayed_iput(BTRFS_I(inode));
+		return 0;
+	}
+
 	/* the snap/subvol tree is on deleting */
 	if (btrfs_root_refs(&root->root_item) == 0)
 		return 1;
