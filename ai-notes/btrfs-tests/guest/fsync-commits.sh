@@ -69,6 +69,7 @@ T('make and remove directories', lambda i: (mk(f'tmp/{i}'), put(f'tmp/{i}/a', 1)
 T('exchange old files of two directories', lambda i: (ren(f'd/f{i}', f'e/f{i}', 2), wal()))
 T('exchange a file with a new one, unlink that, fsync of the directory', lambda i: (put('d/n', 1), ren('d/n', 'd/f0', 2), rm('d/n'), fsync('d')))
 T('exchange a directory with a new one', lambda i: (mk('d/n'), put('d/n/x', 1), ren('d/n', 'd/v', 2), rm('d/n/x'), rmdir('d/n'), fsync('d')), setup=lambda: (mk('d/v'), put('d/v/x')))
+T('rename a new directory over an old empty one, fsync of the parent', lambda i: (mk('d/n'), put('d/n/x', 1), ren('d/n', f'd/v{i}'), fsync('d')), N, setup=lambda: [mk(f'd/v{i}') for i in range(N)]) # upstream: none, but what was moved or removed from the old one can come back
 T('rename with a whiteout', lambda i: (ren(f'd/f{i}', f'd/g{i}', 4), wal()))
 T('write, fsync, truncate, rename over an old file', lambda i: (put('d/t', 1, 70000), os.truncate(P('d/t'), 5000), ren('d/t', f'd/f{i}'), wal()), 1)
 T('chmod, evict, append, fsync a file with other names', lambda i: (os.chmod(P(f'd/f{i}'), 0o600), evict(), app(f'd/f{i}')))
