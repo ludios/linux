@@ -11,7 +11,8 @@ can be replayed, too.
 
 Options: WEIGHT_NAME=N (see Gen) for how often an op comes; mkfs=KIND,... (see MKFS); min=N (6) to shorten and save up to N failures
 of a kind per worker; skip=KIND,... to do that for none of these kinds; dup=1 to report a renamed file that has both names (a known open bug that hides others);
-deep=1 to demand that an fsync of a directory saves all that is new below new directories; sizes=1 to check sizes of unsynced files.
+deep=1 to demand that an fsync of a directory saves all that is new below new directories; sizes=1 to check sizes of unsynced files;
+hold=P (0.3) for how many iterations keep everything open that is unlinked or replaced.
 
 Exit status 1 if there was a failure of a kind that isn't in KNOWN, or an error of this script.
 """
@@ -108,7 +109,7 @@ class Run:
     """One iteration on its own image. ops is a list of lists; an op that the kernel refuses is skipped."""
     def __init__(self, w, cfg, verbose=False):
         self.w, self.cfg, self.v = w, cfg, verbose
-        self.fds, self.logged, self.commits, self.done = {}, 0, 0, []
+        self.fds, self.held, self.logged, self.commits, self.done = {}, [], 0, 0, []
         w.ops.seek(0); w.ops.truncate(); w.ops.write(json.dumps(cfg) + '\n')
         w.fresh(cfg['mkfs']); w.attach('live'); w.mount(cfg['mnt'])
         self.S = scan(w.mnt)[0]; self.reset()
@@ -132,7 +133,10 @@ class Run:
         return d, n
     def close(self):
         for fd, _ in self.fds.values(): os.close(fd)
-        self.fds = {}
+        for fd in self.held: os.close(fd)
+        self.fds, self.held = {}, []
+    def hold(self, path):                               # with hold, what loses a name stays open, so that its inode outlives its last name
+        if self.cfg.get('hold') and os.path.lexists(path): self.held.append(os.open(path, os.O_PATH | os.O_NOFOLLOW))
     def drop(self, d, n):
         x = self.S.dirs[d].pop(n)
         if x in self.S.dirs: del self.S.dirs[x]
@@ -194,7 +198,7 @@ class Run:
             finally: os.close(fd)
             self.drop(d, n)
         elif k in ('unlink', 'rmdir'):
-            d, n = self.parent(op[1]); (os.unlink if k == 'unlink' else os.rmdir)(P(op[1])); self.drop(d, n)
+            d, n = self.parent(op[1]); self.hold(P(op[1])); (os.unlink if k == 'unlink' else os.rmdir)(P(op[1])); self.drop(d, n)
         elif k == 'link':
             i = self.look(op[1]); d, n = self.parent(op[2]); os.link(P(op[1]), P(op[2]), follow_symlinks=False); S.dirs[d][n] = i
         elif k == 'mlink':                              # path, dir, count: long names, so that extrefs are needed with small nodes
@@ -209,7 +213,7 @@ class Run:
             for n in sorted(x for x in S.dirs[d] if x.startswith('L'))[op[2]::op[3]]: os.unlink(P(op[1]) + '/' + n); self.drop(d, n)
         elif k == 'rename':
             i = self.look(op[1]); sd, sn = self.parent(op[1]); d, n = self.parent(op[2])
-            os.rename(P(op[1]), P(op[2]))
+            self.hold(P(op[2])); os.rename(P(op[1]), P(op[2]))
             if S.dirs[d].get(n) != i:
                 if n in S.dirs[d]: self.replace(d, n)
                 del S.dirs[sd][sn]; S.dirs[d][n] = i
@@ -492,8 +496,8 @@ class Worker:
         while True:                                         # it looks at all loop devices, and fails if another worker detaches one
             r = subprocess.run(['btrfs', 'check', self.img('live')], capture_output=True, text=True)
             if 'could not check mount status' not in r.stderr: break
-        # 'Missing file extent item' and 'odd csum item' are wrong for a clone of a part of a prealloc extent
-        usual = ('Opening', 'Checking', 'UUID', '[', 'found', 'total', 'btree', 'file data', ' referenced', 'cache and', 'no error', 'Missing file extent item')
+        # 'Missing (file) extent item' and 'odd csum item' are wrong for a clone of a part of a prealloc extent
+        usual = ('Opening', 'Checking', 'UUID', '[', 'found', 'total', 'btree', 'file data', ' referenced', 'cache and', 'no error', 'Missing file extent item', 'Missing extent item in extent tree')
         rest = [l for l in (r.stderr + r.stdout).splitlines() if l.strip() and not l.startswith(usual)]
         odd = rest and all(re.search(r' errors 800, odd csum item$|^ERROR: errors found in fs roots$', l) for l in rest)
         if r.returncode or rest: raise Fail('ODD_CSUM' if odd else 'FSCK', f'status {r.returncode}: ' + ' / '.join(rest)[:400])
@@ -506,7 +510,7 @@ class Gen:
     def __init__(self, rng, opts):
         self.r = rng; self.o = opts
         self.w = dict(creat=10, mkdir=5, unlink=7, rmdir=3, link=12, rename=16, xchg=5, white=2, write=6, trunc=3, falloc=2, clone=2, setx=2, rmx=1, chmod=1,
-                      symlink=1, fifo=.5, mlink=.0, munlink=.0, tmplink=1, subvol=.4, delsubvol=.5, dwrite=1, swrite=.5, flush=2, dropcache=1.5, commit=0.3, open=3, fsyncfd=2, fsync=8, hl=6, over=3)
+                      symlink=1, fifo=.5, mlink=.0, munlink=.0, tmplink=1, subvol=.4, delsubvol=.5, dwrite=1, swrite=.5, flush=2, dropcache=1.5, commit=0.3, open=3, fsyncfd=2, fsync=8, hl=6, over=3, overdir=2)
         for k, v in opts.items():
             if k in self.w: self.w[k] = float(v)
         self.q = []
@@ -551,6 +555,19 @@ class Gen:
                 self.q = ([['creat', src, r.choice([0, 100])]] if r.random() < .7 else []) + ([['dropcache', 2]] if r.random() < .3 else []) + [['rename', src, dst]]
                 if r.random() < .7: o = self.newp(S); self.q += [['creat', o, 0], ['fsync', o]]
                 o = ['fsync', d]
+            elif k == 'overdir':                    # empty a directory, which may be open, and replace it with another one
+                dst, src = self.some(S, 'd'), self.some(S, 'd')
+                if not dst or not src or (src + '/').startswith(dst + '/') or (dst + '/').startswith(src + '/'): continue
+                i = 256
+                for n in dst.split('/'): i = S.dirs[i][n]
+                fd = r.randrange(3); q = [['open', fd, dst]] if r.random() < .5 else []
+                for n, x in S.dirs[i].items():
+                    q.append(['rename', dst + '/' + n, self.newp(S)] if r.random() < .5 or S.dirs.get(x) else ['rmdir' if x in S.dirs else 'unlink', dst + '/' + n])
+                if r.random() < .3: q.append(['setx', dst, 'p', 'v%d' % r.randrange(100)])
+                q.append(['rename', src, dst])
+                if r.random() < .5: q.append(['rename', dst, self.newp(S)])
+                if r.random() < .5: q.append(['fsyncfd', fd] if r.random() < .3 else ['fsync', self.some(S, r.choice('fd'), False)])
+                q = [x for x in q if None not in x]; self.q = q[1:]; o = q[0]
             elif k == 'hl':                         # give a file more names, replace one of them, and fsync some directory or file
                 dst = self.some(S, 'fffl')
                 if not dst: continue
@@ -603,7 +620,7 @@ def execute(w, cfg, ops, verbose=False):
 
 def minimise(w, cfg, ops, kind, budget=60):
     end = time.time() + budget; best = None
-    for name in ('rm',):
+    for name in ('rm', 'hold'):
         if cfg.get(name):
             c = {**cfg, name: 0}; f, d = execute(w, c, ops)
             if f and f.kind == kind: cfg, best, ops = c, f, d
@@ -652,7 +669,7 @@ def search(n, seconds, seed, opts):
     while time.time() < end:
         it += 1
         cfg = {'mkfs': rng.choice(opts['mkfs'].split(',') if 'mkfs' in opts else ['def', 'def', 'n4k', 'n4k', 'holes', 'holes4k', 'noext4k']),
-               'mnt': 'commit=300' + rng.choice(['', '', '', ',compress-force=zstd', ',nossd', ',max_inline=0']), 'rm': rng.random() < .3, 'dup': int(opts.get('dup', 0)), 'deep': int(opts.get('deep', 0)), 'sizes': int(opts.get('sizes', 0))}
+               'mnt': 'commit=300' + rng.choice(['', '', '', ',compress-force=zstd', ',nossd', ',max_inline=0']), 'rm': rng.random() < .3, 'hold': rng.random() < float(opts.get('hold', .3)), 'dup': int(opts.get('dup', 0)), 'deep': int(opts.get('deep', 0)), 'sizes': int(opts.get('sizes', 0))}
         g = Gen(rng, opts); run = None; w.splat(quiet=True); op = None; fail = None
         try:
             run = Run(w, cfg)
