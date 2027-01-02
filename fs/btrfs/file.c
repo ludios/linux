@@ -1505,6 +1505,7 @@ static inline bool skip_inode_logging(const struct btrfs_log_ctx *ctx)
 {
 	struct btrfs_inode *inode = ctx->inode;
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
+	bool have_ordered;
 
 	if (btrfs_inode_in_log(inode, btrfs_get_fs_generation(fs_info)) &&
 	    list_empty(&ctx->ordered_extents))
@@ -1516,10 +1517,19 @@ static inline bool skip_inode_logging(const struct btrfs_log_ctx *ctx)
 	 * update the last_trans of the inode during ordered extent completion,
 	 * and for a fast fsync we don't wait for that, we only wait for the IO
 	 * of the writes to complete.
+	 *
+	 * ctx->ordered_extents lacks those that another fsync has logged already,
+	 * but maybe without syncing the log yet, so look for any that are left.
+	 * Do it before reading last_trans, which is updated before the ordered
+	 * extent is removed.
 	 */
+	spin_lock_irq(&inode->ordered_tree_lock);
+	have_ordered = !RB_EMPTY_ROOT(&inode->ordered_tree);
+	spin_unlock_irq(&inode->ordered_tree_lock);
+
 	if (inode->last_trans <= btrfs_get_last_trans_committed(fs_info) &&
 	    (test_bit(BTRFS_INODE_NEEDS_FULL_SYNC, &inode->runtime_flags) ||
-	     list_empty(&ctx->ordered_extents)))
+	     !have_ordered))
 		return true;
 
 	return false;
