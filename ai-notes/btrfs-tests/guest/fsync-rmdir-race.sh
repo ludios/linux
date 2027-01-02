@@ -29,4 +29,5 @@ int main(int argc, char **argv) {
 C
 gcc -O1 -o /tmp/t /tmp/t.c && cd $M || exit 2
 for p in {1..12}; do /tmp/t $p & pids+=($!); done; for p in "${pids[@]}"; do wait $p || rc=1; done
-cd / && umount $M && btrfs check /dev/vda > /tmp/check 2>&1 || { cat /tmp/check; rc=1; }; exit ${rc:-0}
+cd / && umount $M && btrfs check /dev/vda > /tmp/check 2>&1 || { cat /tmp/check; rc=1; }
+dmesg | grep -E 'WARNING:|BUG:' && rc=1; exit ${rc:-0}
