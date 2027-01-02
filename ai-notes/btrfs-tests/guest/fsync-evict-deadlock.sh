@@ -3,23 +3,26 @@
 M=/mnt/test
 mkfs.btrfs -q -f -b 4G -m dup -d single /dev/vda && mount -o noatime /dev/vda $M || exit 2
 cat > /tmp/t.py <<'P'
-import errno, os, random, threading, time
+import errno, os, random, sys, threading, time
 M, SIZE = '/mnt/test', 300 << 20; n = [0] * 64
-def ok(f, *a):
-    try: return f(*a)
+threading.excepthook = lambda a: (sys.excepthook(*a[:3]), sys.stderr.flush(), os._exit(1))
+def ok(f, *a, but=errno.ENOSPC):        # False if it failed with ENOSPC, which is normal here, or with another given error
+    try: return f(*a) or True
     except OSError as e:
-        if e.errno not in (errno.ENOENT, errno.ENOSPC): raise
+        if e.errno not in (errno.ENOSPC, but): raise
+        return False
 def write(k, r):
     fd = files[k % 3]; b = r.randbytes(4096)
-    while time.time() < stop: ok(os.pwrite, fd, b, r.randrange(SIZE >> 12) << 12); n[k] += 1
+    while time.time() < stop: n[k] += ok(os.pwrite, fd, b, r.randrange(SIZE >> 12) << 12) > 0
 def replace(k, r):
     while time.time() < stop:
-        fd = os.open(f'{M}/t{k}', os.O_RDWR | os.O_CREAT | os.O_TRUNC); ok(os.write, fd, r.randbytes(4096 << r.randrange(7))); os.close(fd)
-        ok(os.rename, f'{M}/t{k}', f'{M}/f{r.randrange(100)}'); n[k] += 1; time.sleep(r.random() / 500)
+        fd = ok(os.open, f'{M}/t{k}', os.O_RDWR | os.O_CREAT | os.O_TRUNC)
+        if fd: ok(os.write, fd, r.randbytes(4096 << r.randrange(7))); os.close(fd); n[k] += ok(os.rename, f'{M}/t{k}', f'{M}/f{r.randrange(100)}')
+        time.sleep(r.random() / 500)
 def sync(k, r):
     while time.time() < stop:
-        fd = ok(os.open, f'{M}/f{r.randrange(100)}', os.O_RDWR)
-        if fd: ok(os.fsync, fd); os.close(fd); n[k] += 1
+        fd = ok(os.open, f'{M}/f{r.randrange(100)}', os.O_RDWR, but=errno.ENOENT)
+        if fd: n[k] += ok(os.fsync, fd); os.close(fd)
         time.sleep(r.random() / 1000)
 def hung():     # no process that has a stuck thread can end, and nothing can be unmounted
     print(f'BAD: nothing happened for 30 s, after {last} operations, {sum(n[56:])} fsyncs', flush=True)
@@ -34,6 +37,6 @@ last = idle = 0
 while any(t.is_alive() for t in ts):
     time.sleep(1); idle = idle + 1 if sum(n) == last else 0; last = sum(n)
     if idle > 30: hung()
-print(f'ok: {last} operations, {sum(n[56:])} fsyncs')
+print(f'{sum(n[:48])} writes, {sum(n[48:56])} renames, {sum(n[56:])} fsyncs'); sys.exit(min(sum(n[:48]), sum(n[48:56]), sum(n[56:])) < 100)
 P
 python3 -I /tmp/t.py
