@@ -6006,8 +6006,9 @@ struct btrfs_inode *btrfs_iget(u64 ino, struct btrfs_root *root)
  * If the inode was deleted and is being evicted, the eviction may have to
  * commit the transaction to get metadata space (see evict_flush_states), and
  * the commit waits for our handle. So don't wait for the eviction, and return
- * -ENOENT, as btrfs_iget() does after it, unless the eviction had no space.
- * During log replay, do wait: no eviction deletes anything then.
+ * -ENOENT. (btrfs_iget() waits, and then does the same, or returns the inode if
+ * there was no space to delete it.) During log replay, do wait: no eviction
+ * deletes anything then.
  */
 struct btrfs_inode *btrfs_iget_in_trans(u64 ino, struct btrfs_root *root)
 {
